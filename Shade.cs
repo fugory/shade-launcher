@@ -293,9 +293,9 @@ class Shade : Form
         Point p = Cursor.Position;
         var b = Screen.FromPoint(p).WorkingArea;
         scale = Math.Min(new[] { 0.92, 1.08, 1.25 }[sizeMode],
-                         Math.Min((b.Width - 24) / 704.0, (b.Height - 20) / 214.0));
+                         Math.Min((b.Width - 24) / surface.Width, (b.Height - 20) / 214.0));
         surface.LayoutTransform = new M.ScaleTransform(scale / dpi, scale / dpi);
-        int width = (int)Math.Ceiling(704 * scale), height = (int)Math.Ceiling(214 * scale);
+        int width = (int)Math.Ceiling(surface.Width * scale), height = (int)Math.Ceiling(214 * scale);
         p = new Point(b.Left + (b.Width - width) / 2, b.Top + (b.Height - height) / 3);
         p = Clamp(p, b, width, height);
         panel.Left = p.X / dpi;
@@ -330,7 +330,7 @@ class Shade : Form
     void Frost()
     {
         surface.Background = plain;
-        int w = (int)Math.Ceiling(704 * scale), h = (int)Math.Ceiling(214 * scale);
+        int w = (int)Math.Ceiling(surface.Width * scale), h = (int)Math.Ceiling(214 * scale);
         try
         {
             using (var src = new Bitmap(w, h)) using (
@@ -350,9 +350,10 @@ class Shade : Form
                         handle, IntPtr.Zero, W.Int32Rect.Empty,
                         M.Imaging.BitmapSizeOptions.FromEmptyOptions());
                     image.Freeze();
-                    surface.Background = new M.ImageBrush(
-                        image) { Stretch = M.Stretch.Fill, ViewportUnits = M.BrushMappingMode.Absolute,
-                                 Viewport = new W.Rect(0, 0, 704, 214), TileMode = M.TileMode.FlipXY };
+                    surface.Background = new M.ImageBrush(image) {
+                        Stretch = M.Stretch.Fill, ViewportUnits = M.BrushMappingMode.Absolute,
+                        Viewport = new W.Rect(0, 0, surface.Width, 214), TileMode = M.TileMode.FlipXY
+                    };
                 }
                 finally
                 {
@@ -446,6 +447,52 @@ class Shade : Form
         emptyDeleteAt = twice ? (int?)null : now;
         return twice;
     }
+    // Hook only while the launcher owns focus. Post navigation to keep the hook short.
+    const int WheelMessage = 0x8000 + 41;
+    delegate IntPtr MouseProc(int code, IntPtr message, IntPtr info);
+    [DllImport("user32", CharSet = CharSet.Unicode)]
+    static extern IntPtr SetWindowsHookEx(int kind, MouseProc callback, IntPtr module, uint thread);
+    [DllImport("kernel32", CharSet = CharSet.Unicode)]
+    static extern IntPtr GetModuleHandle(string name);
+    [DllImport("user32")]
+    static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32")]
+    static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr info);
+    [DllImport("user32", CharSet = CharSet.Unicode)]
+    static extern bool PostMessage(IntPtr window, int msg, IntPtr w, IntPtr l);
+    MouseProc wheelProc;
+    IntPtr wheelHook;
+    int wheelSession;
+    bool explicitSelection;
+    void StartWheel()
+    {
+        if (wheelHook != IntPtr.Zero)
+            return;
+        wheelProc = OnMouse;
+        wheelHook = SetWindowsHookEx(14, wheelProc, GetModuleHandle(null), 0);
+    }
+    void StopWheel()
+    {
+        explicitSelection = false;
+        wheelSession++;
+        if (wheelHook != IntPtr.Zero && UnhookWindowsHookEx(wheelHook))
+            wheelHook = IntPtr.Zero;
+    }
+    IntPtr OnMouse(int code, IntPtr message, IntPtr info)
+    {
+        if (code == 0 && message == (IntPtr)0x20A && GetForegroundWindow() == hwnd && !waitingForDrop)
+        {
+            int delta = Marshal.ReadInt16(info, 10); // MSLLHOOKSTRUCT.mouseData high word
+            if (delta != 0 &&
+                PostMessage(hwnd, WheelMessage, (IntPtr)(-Math.Sign(delta)), (IntPtr)wheelSession))
+                return (IntPtr)1;
+        }
+        return CallNextHookEx(wheelHook, code, message, info);
+    }
+    bool SpaceOpens()
+    {
+        return explicitSelection && hits.Count > 0 && pos >= 0 && pos < hits.Count && !waitingForDrop;
+    }
     void ShowQuery()
     {
         emptyDeleteAt = null;
@@ -469,6 +516,13 @@ class Shade : Form
     {
         if (!panel.IsVisible || !panel.IsActive)
             return IntPtr.Zero;
+        if (msg == WheelMessage)
+        {
+            handled = true;
+            if (lp == (IntPtr)wheelSession && !waitingForDrop && GetForegroundWindow() == hwnd)
+                Navigate(wp.ToInt32());
+            return IntPtr.Zero;
+        }
         if (msg == 0x100 || msg == 0x104)
             FocusQuery();
         // An early letter can be translated as WM_SYSCHAR while Alt is still held.
@@ -515,7 +569,11 @@ class Shade : Form
         rows = (C.StackPanel)panel.FindName("Rows");
         hwnd = new W.Interop.WindowInteropHelper(panel).EnsureHandle();
         W.Interop.HwndSource.FromHwnd(hwnd).AddHook(PanelMessage);
-        panel.Activated += (s, e) => FocusQuery();
+        panel.Activated += (s, e) =>
+        {
+            StartWheel();
+            FocusQuery();
+        };
         panel.PreviewKeyUp += (s, e) =>
         {
             if (e.Key == I.Key.LeftAlt || e.Key == I.Key.RightAlt || e.SystemKey == I.Key.LeftAlt ||
@@ -541,10 +599,14 @@ class Shade : Form
         panel.IsVisibleChanged += (s, e) =>
         {
             if (!panel.IsVisible)
+            {
+                StopWheel();
                 surface.Background = plain;
+            }
         };
         panel.Deactivated += (s, e) =>
         {
+            StopWheel();
             if (!waitingForDrop && GetForegroundWindow() != hwnd)
                 panel.Hide();
         };
@@ -562,6 +624,8 @@ class Shade : Form
         };
         panel.PreviewMouseWheel += (s, e) =>
         {
+            if (!panel.IsActive || waitingForDrop)
+                return;
             Navigate(-Math.Sign(e.Delta));
             e.Handled = true;
         };
@@ -591,6 +655,14 @@ class Shade : Form
             }
             switch (e.Key)
             {
+            case I.Key.Space:
+                if (I.Keyboard.Modifiers != I.ModifierKeys.None)
+                    return;
+                if (!SpaceOpens() && box.Text.Length != 0)
+                    return;
+                if (!e.IsRepeat && SpaceOpens())
+                    Launch();
+                break;
             case I.Key.Escape:
                 panel.Hide();
                 break;
@@ -882,10 +954,16 @@ class Shade : Form
         }
         if (direction == 0)
             return;
+        if (view != 0 && direction == -view && pos > 0)
+        {
+            MoveBy(-1);
+            return;
+        }
         if (view == direction)
         {
             if (pos + 1 >= hits.Count)
             {
+                explicitSelection = hits.Count > 0;
                 pos = offset = 0;
                 Render();
             }
@@ -897,9 +975,11 @@ class Shade : Form
         waitingForDrop = false;
         view = direction;
         Search();
+        explicitSelection = hits.Count > 0;
     }
     void Search()
     {
+        explicitSelection = false;
         pos = offset = 0;
         hits = view < 0   ? windows.Active(all)
                : view > 0 ? usage.Recent(all.Concat(windows.Active(all)).ToList())
@@ -908,6 +988,7 @@ class Shade : Form
     }
     void MoveBy(int i)
     {
+        explicitSelection = hits.Count > 0;
         pos = Math.Max(0, Math.Min(hits.Count - 1, pos + i));
         offset = Math.Max(pos - 5, Math.Min(offset, pos));
         Render();
@@ -1157,6 +1238,73 @@ class Shade : Form
     }
     [DllImport("user32", CharSet = CharSet.Unicode)]
     static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+    bool CheckWheel()
+    {
+        all = new List<Entry> { new Entry("Example One", "one"), new Entry("Example Two", "two") };
+        ShowQuery();
+        box.Text = "example";
+        bool ok = wheelHook != IntPtr.Zero && hits.Count == 2 && !SpaceOpens();
+        var info = Marshal.AllocHGlobal(32);
+        try
+        {
+            Marshal.WriteInt32(info, 8, unchecked(-120 << 16));
+            ok &= OnMouse(0, (IntPtr)0x20A, info) == (IntPtr)1;
+            Application.DoEvents();
+            ok &= pos == 1 && SpaceOpens();
+            Marshal.WriteInt32(info, 8, 120 << 16);
+            ok &= OnMouse(0, (IntPtr)0x20A, info) == (IntPtr)1;
+            Application.DoEvents();
+            ok &= pos == 0 && SpaceOpens();
+            box.Text = "example o";
+            ok &= !SpaceOpens();
+            int previous = wheelSession;
+            panel.Hide();
+            ok &= wheelHook == IntPtr.Zero;
+            ShowQuery();
+            SendMessage(hwnd, WheelMessage, (IntPtr)1, (IntPtr)previous);
+            ok &= !SpaceOpens();
+            box.Text = "no-match";
+            Navigate(1);
+            ok &= !SpaceOpens();
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(info);
+            panel.Hide();
+        }
+        return ok && wheelHook == IntPtr.Zero;
+    }
+    bool CheckListReturn()
+    {
+        box.Clear();
+        foreach (int direction in new[] { -1, 1 })
+        {
+            view = direction;
+            pos = offset = 0;
+            hits = Enumerable.Range(1, 8).Select(i => new Entry("Example " + i, "test" + i)).ToList();
+            Navigate(direction);
+            Navigate(direction);
+            if (pos != 2 || view != direction)
+                return false;
+            Navigate(-direction);
+            if (pos != 1 || view != direction || !SpaceOpens())
+                return false;
+            for (int i = 0; i < 6; i++)
+                Navigate(direction);
+            if (pos != 7 || offset != 2)
+                return false;
+            for (int i = 6; i >= 0; i--)
+            {
+                Navigate(-direction);
+                if (pos != i || view != direction || offset > pos)
+                    return false;
+            }
+            Navigate(-direction);
+            if (view != -direction || pos != 0 || offset != 0)
+                return false;
+        }
+        return true;
+    }
     void CheckFocus()
     {
         PreparePanel();
@@ -1180,7 +1328,8 @@ class Shade : Form
             panel.Hide();
         }
         File.WriteAllText(Path.Combine(data, "focus-test.txt"),
-                          "Focus " + focused + "/12 Char " + normal + "/6 Alt " + alt + "/6");
+                          "Focus " + focused + "/12 Char " + normal + "/6 Alt " + alt + "/6 Wheel " +
+                              CheckWheel() + " ListReturn " + CheckListReturn());
     }
     void Preview()
     {
@@ -1342,6 +1491,7 @@ class Shade : Form
                     File.WriteAllText(Path.Combine(data, "login.txt"), DateTime.Now.ToString("s") + (" read" +
                                                                                                      "y"));
                 W.Threading.Dispatcher.Run();
+                shade.StopWheel();
                 shade.windows.Dispose();
                 shade.tray.Dispose();
             }

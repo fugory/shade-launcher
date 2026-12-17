@@ -5,7 +5,7 @@
    <Setter Property="CornerRadius" Value="6"/><Setter Property="Background" Value="#13FFFFFF"/><Setter Property="BorderBrush" Value="#20FFFFFF"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="7,2"/><Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
  </Window.Resources>
- <Border Name="Surface" Width="704" CornerRadius="23" BorderThickness="1.3" ClipToBounds="True">
+ <Border Name="Surface" Width="845" CornerRadius="23" BorderThickness="1.3" ClipToBounds="True">
   <Border.BorderBrush><LinearGradientBrush StartPoint="0,0" EndPoint=".35,1"><GradientStop Color="#8AFFFFFF"/><GradientStop Color="#28FFFFFF" Offset=".52"/><GradientStop Color="#48FFFFFF" Offset="1"/></LinearGradientBrush></Border.BorderBrush>
   <Border.Background><SolidColorBrush Color="#F21A1B1F"/></Border.Background>
   <Border CornerRadius="22">
