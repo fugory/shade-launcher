@@ -1,0 +1,30 @@
+﻿<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Shade" WindowStyle="None" AllowsTransparency="True" Background="Transparent" Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize" SizeToContent="WidthAndHeight" FontFamily="Segoe UI, Microsoft YaHei UI" Foreground="#F6F7FA" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" AllowDrop="True">
+ <Window.Resources>
+  <Style TargetType="TextBlock"><Setter Property="VerticalAlignment" Value="Center"/></Style>
+  <Style x:Key="Key" TargetType="Border">
+   <Setter Property="CornerRadius" Value="6"/><Setter Property="Background" Value="#13FFFFFF"/><Setter Property="BorderBrush" Value="#20FFFFFF"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="7,2"/><Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+ </Window.Resources>
+ <Border Name="Surface" Width="704" CornerRadius="23" BorderThickness="1.3" ClipToBounds="True">
+  <Border.BorderBrush><LinearGradientBrush StartPoint="0,0" EndPoint=".35,1"><GradientStop Color="#8AFFFFFF"/><GradientStop Color="#28FFFFFF" Offset=".52"/><GradientStop Color="#48FFFFFF" Offset="1"/></LinearGradientBrush></Border.BorderBrush>
+  <Border.Background><SolidColorBrush Color="#F21A1B1F"/></Border.Background>
+  <Border CornerRadius="22">
+   <Border.Background><SolidColorBrush Color="#BD131418"/></Border.Background>
+   <StackPanel>
+    <Grid Name="Header" Height="78" Background="Transparent" Cursor="SizeAll">
+     <Border HorizontalAlignment="Center" VerticalAlignment="Top" Width="43" Height="4" Margin="0,9,0,0" CornerRadius="2" Background="#4AFFFFFF"/>
+     <Path Data="M 25,13 A 12,12 0 1 1 1,13 A 12,12 0 1 1 25,13 M22,22 L32,32" Stroke="#DCFFFFFF" StrokeThickness="2.8" StrokeEndLineCap="Round" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="26,5,0,0"/>
+     <Grid Margin="74,6,98,0" VerticalAlignment="Center">
+      <TextBlock Name="Hint" Text="搜索应用" FontSize="25" Foreground="#99FFFFFF" Margin="2,0,0,0"/>
+      <TextBox Name="Query" Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White" FontSize="26" Cursor="IBeam" VerticalContentAlignment="Center" InputMethod.PreferredImeState="Off" FocusVisualStyle="{x:Null}" AllowDrop="False"/>
+     </Grid>
+     <Border Name="Escape" HorizontalAlignment="Right" Margin="0,6,23,0" Style="{StaticResource Key}" Cursor="Hand"><TextBlock Text="esc" Foreground="#CFFFFFFF" FontSize="15"/></Border>
+    </Grid>
+    <StackPanel Name="Results" Visibility="Collapsed">
+     <Border Height="1" Background="#2EFFFFFF" Margin="20,0"/>
+     <StackPanel Name="Rows" Orientation="Horizontal" Margin="14,10,14,14"/>
+    </StackPanel>
+   </StackPanel>
+  </Border>
+ </Border>
+</Window>

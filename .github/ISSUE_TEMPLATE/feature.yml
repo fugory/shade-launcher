@@ -1,0 +1,18 @@
+name: 功能建议
+description: 功能建议，帮助改进 Shade
+title: "[功能建议] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: 内容公开可见，请隐去私人对话、账号、路径和原始配置。
+  - type: textarea
+    attributes:
+      label: 哪个使用场景让你感到不方便？
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 希望 Shade 如何改进？
+    validations:
+      required: true

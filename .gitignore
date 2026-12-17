@@ -1,0 +1,13 @@
+*.exe
+*.pdb
+*.zip
+*.tsv
+*.lnk
+*.log
+.vs/
+.vscode/
+bin/
+obj/
+dist/
+*.user
+.env*

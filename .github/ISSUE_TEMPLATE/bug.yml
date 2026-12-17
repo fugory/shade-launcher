@@ -1,0 +1,23 @@
+name: 报告问题
+description: 报告问题，帮助改进 Shade
+title: "[报告问题] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: 内容公开可见，请隐去私人对话、账号、路径和原始配置。
+  - type: textarea
+    attributes:
+      label: 使用环境（Shade 版本、Windows 版本和显示缩放）
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 复现步骤
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 预期结果和实际现象
+    validations:
+      required: true
