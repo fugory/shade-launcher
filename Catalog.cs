@@ -177,6 +177,27 @@ sealed class Usage
                          .ThenBy(x => x.app.name.Length)
                          .ToList();
         var result = ranked.Where(x => x.score >= 500).Select(x => x.app).Take(6).ToList();
+        if (result.Count == 0 && q.Length >= 3 && q.Length <= 64 && q.All(c => c >= 'a' && c <= 'z'))
+        {
+            var corrections = new List<Tuple<Entry, int, int>>();
+            foreach (var app in apps)
+            {
+                int score = Spelling.Score(app, q);
+                if (score <= 0)
+                    continue;
+                int n;
+                counts.TryGetValue(app.baseName, out n);
+                corrections.Add(Tuple.Create(app, score, n));
+            }
+            if (corrections.Count > 0)
+                return corrections.OrderByDescending(x => x.Item2)
+                    .ThenByDescending(x => x.Item3)
+                    .ThenByDescending(x => x.Item1.rank)
+                    .ThenBy(x => x.Item1.name.Length)
+                    .Take(3)
+                    .Select(x => x.Item1)
+                    .ToList();
+        }
         if (result.Count == 0 && q.Length >= 3)
             result = ranked.Where(x => x.app.initials.StartsWith(q.Substring(0, 1)))
                          .Select(x => x.app)

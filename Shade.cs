@@ -20,6 +20,7 @@ class Entry
 {
     public string target;
     public string name, path, keys, initials, full, baseName;
+    public readonly string[] spellTerms;
     public int rank;
     public M.Imaging.BitmapSource icon;
     static string[] dict =
@@ -52,6 +53,11 @@ class Entry
         }
         initials = a.ToString();
         full = b.ToString();
+        spellTerms = new[] { baseName, full, initials }
+                         .Concat(keys.Split(' '))
+                         .Where(t => t.Length >= 3)
+                         .Distinct()
+                         .ToArray();
     }
     public int Score(string q)
     {
@@ -1042,6 +1048,8 @@ class Shade : Form
                 info.Arguments = "--new-window";
             if (File.Exists(p))
                 info.WorkingDirectory = Path.GetDirectoryName(p);
+            if (!reveal)
+                AppProxy.Apply(chosen, info, admin);
             if (admin)
                 info.Verb = "runas";
             using (var launched = Process.Start(info))
@@ -1145,6 +1153,18 @@ class Shade : Form
                            using (var f = new System.Windows.Forms.OpenFileDialog {
                                Filter = "应用|*.exe;*.lnk", Multiselect = true, DereferenceLinks = false
                            }) if (f.ShowDialog() == DialogResult.OK) AddFiles(f.FileNames);
+                       });
+        menu.Items.Add("应用代理…", null,
+                       (s, e) =>
+                       {
+                           try
+                           {
+                               AppProxy.Edit(all);
+                           }
+                           catch (Exception ex)
+                           {
+                               Tip(ex.Message);
+                           }
                        });
         menu.Items.Add("编辑应用与缩写", null, (s, e) => Process.Start("notepad.exe", custom));
         menu.Items.Add("编辑扫描目录", null,
