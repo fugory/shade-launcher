@@ -6,7 +6,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Windows.Forms;
 
-sealed class Editor : Form
+sealed partial class Editor : Form
 {
     sealed class Sheet : Control
     {
@@ -69,6 +69,7 @@ sealed class Editor : Form
     Point start, last, down;
     bool drawing;
     string mode = "";
+    bool continuous, testMove;
     float stroke
     {
         get {
@@ -78,14 +79,15 @@ sealed class Editor : Form
     static Color dark = Color.FromArgb(31, 32, 37);
     void Command(string name)
     {
+        bool wasActive = name == mode;
+        if (name != "颜色" && name != "关闭")
+            FinishText(true);
         switch (name)
         {
         case "关闭":
             Close();
             return;
-        case "复制":
-            Copy();
-            break;
+
         case "保存":
             Save();
             break;
@@ -97,7 +99,7 @@ sealed class Editor : Form
             break;
         default:
             shades.Hide();
-            SelectMode(name == mode ? "" : name);
+            SelectMode(wasActive ? "" : name);
             break;
         }
         Title();
@@ -110,8 +112,20 @@ sealed class Editor : Form
         if (shades.Visible)
             AlignColors();
     }
-    void SelectMode(string name)
+    void RepeatTool(string name)
     {
+        FinishText(true);
+        shades.Hide();
+        SelectMode(name, true);
+    }
+    void CompleteMark()
+    {
+        if (!continuous)
+            SelectMode("");
+    }
+    void SelectMode(string name, bool repeat = false)
+    {
+        continuous = repeat;
         mode = name;
         drawing = false;
         sheet.Invalidate();
@@ -120,6 +134,7 @@ sealed class Editor : Form
     }
     void Title()
     {
+        tools.Continuous = continuous;
         tools.Selected = mode;
         tools.Ink = ink;
         tools.CanUndo = history.Count > 0;
@@ -138,10 +153,27 @@ sealed class Editor : Form
         TopMost = true;
         ShowInTaskbar = false;
         KeyPreview = true;
-        tools = new Palette(Command);
+        tools = new Palette(Command, RepeatTool);
+        glow.Tick += (s, e) =>
+        {
+            glow.Stop();
+            BackColor = Color.FromArgb(93, 102, 113);
+        };
+        InitText();
         shades.Changed = () =>
         {
             ink = shades.ink;
+            if (draft != null)
+            {
+                draft.Ink = ink;
+                if (draft.Weight != shades.weight)
+                {
+                    draft.Size = TextSize();
+                    draft.Weight = shades.weight;
+                }
+                StyleText();
+                input.Focus();
+            }
             Title();
         };
 
@@ -172,8 +204,11 @@ sealed class Editor : Form
             var g = e.Graphics;
             g.ScaleTransform((float)zoom, (float)zoom);
             g.DrawImage(pic, new Rectangle(0, 0, pic.Width, pic.Height));
-            if (drawing && !exporting)
+            DrawNotes(g);
+            if (drawing && !exporting && mode != "文字")
                 PaintMark(g, true);
+            g.ResetTransform();
+            Outline(g);
         };
         sheet.MouseDown += BeginStroke;
         sheet.MouseMove += ContinueStroke;
@@ -182,6 +217,7 @@ sealed class Editor : Form
         {
             if (!sheet.Capture)
             {
+                grip = -1;
                 drawing = false;
                 sheet.Invalidate();
             }
@@ -219,6 +255,8 @@ sealed class Editor : Form
         };
         KeyDown += (s, e) =>
         {
+            if (TextKey(e))
+                return;
             if (e.KeyCode == Keys.Escape)
             {
                 shades.Hide();
@@ -270,6 +308,8 @@ sealed class Editor : Form
             viewport.AutoScrollPosition = new Point(Math.Max(0, (int)(fx * zoom) - pivot.X + x + 1),
                                                     Math.Max(0, (int)(fy * zoom) - pivot.Y + y + 1));
         AlignTools();
+        if (draft != null)
+            StyleText();
         sheet.Invalidate();
     }
     Point Pixel(Point p)
@@ -282,9 +322,17 @@ sealed class Editor : Form
         animation.Stop();
         shades.Hide();
         exporting = (ModifierKeys & Keys.Control) != 0;
+        if (exporting || e.Button != MouseButtons.Left || mode != "文字" ||
+            (draft != null && ((!continuous && GripAt(e.Location) < 0) || (ModifierKeys & Keys.Shift) != 0)))
+            FinishText(true);
         if (e.Button == MouseButtons.Middle ||
             (e.Button == MouseButtons.Left && !exporting && (mode == "" || (ModifierKeys & Keys.Shift) != 0)))
         {
+            if (testSink != null)
+            {
+                testMove = true;
+                return;
+            }
             ReleaseCapture();
             SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
             return;
@@ -300,7 +348,7 @@ sealed class Editor : Form
         line.Add(start);
         if (!exporting && mode == "文字")
         {
-            AddText();
+            TextDown(e);
             return;
         }
         sheet.Capture = true;
@@ -308,6 +356,11 @@ sealed class Editor : Form
     }
     void ContinueStroke(object sender, MouseEventArgs e)
     {
+        if (!drawing && mode == "文字")
+        {
+            TextMove(e);
+            return;
+        }
         if (!drawing)
             return;
         if (exporting)
@@ -327,15 +380,29 @@ sealed class Editor : Form
     }
     void EndStroke(object sender, MouseEventArgs e)
     {
+        if (grip >= 0)
+        {
+            TextUp();
+            return;
+        }
         if (!drawing)
             return;
         drawing = false;
         last = Pixel(e.Location);
         sheet.Capture = false;
+        if (!exporting && mode == "文字")
+        {
+            TextUp();
+            return;
+        }
         if (exporting || start == last && line.Count < 2)
             return;
         Remember();
+        if (mode == "打码")
+            PrepareMask();
         using (var g = Graphics.FromImage(pic)) PaintMark(g, false);
+        AutoCopy();
+        CompleteMark();
         sheet.Invalidate();
     }
     public static string Test(string folder)
@@ -346,11 +413,17 @@ sealed class Editor : Form
             g.Clear(Color.WhiteSmoke);
             for (int i = 0; i < 620; i += 6)
                 g.FillRectangle(Brushes.Teal, i, 210, 3, 70);
-            using (var font = new Font("Segoe UI", 22))
-                g.DrawString("Shade", font, Brushes.Black, 30, 20);
+            using (var font = new Font("Segoe UI", 22)) g.DrawString("Shade", font, Brushes.Black, 30, 20);
         }
         using (var ed = new Editor(pic, new Point(142, 166)))
         {
+            int copies = 0;
+            Color copied = Color.Empty;
+            ed.testSink = image =>
+            {
+                copies++;
+                copied = image.GetPixel(504, 240);
+            };
             ed.Opacity = 0;
             ed.Show();
             ed.Update();
@@ -370,14 +443,67 @@ sealed class Editor : Form
                 ed.EndStroke(null, new MouseEventArgs(MouseButtons.Left, 1, x + 95, y + 54, 0));
                 x += 118;
             }
+            bool once = ed.mode == "";
             int marks = ed.history.Count;
             var before = ed.pic.GetPixel(504, 240);
+            bool synced = copies == 5 && before == copied;
             ed.Undo();
             bool undo = ed.history.Count == 4 && ed.pic.GetPixel(504, 240) != before;
-            ed.start = new Point(360, 22);
-            ed.WriteLabel("图片标注");
+            synced &= copies == 6 && copied == ed.pic.GetPixel(504, 240);
+            ed.SelectMode("文字");
+            ed.BeginStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 330, 18, 0));
+            ed.EndStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 582, 65, 0));
+            ed.input.Text = "待修改";
+            ed.FinishText(true);
+            bool autoExit = ed.mode == "";
+            ed.SelectMode("文字");
+            ed.BeginStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 354, 24, 0));
+            bool textOk = ed.input.Text == "待修改" && ed.draft.Box.Width == 253;
+            ed.input.Text = "图片标注";
+            ed.FinishText(true);
+            ed.Undo();
+            textOk &= ed.notes.Count == 1 && ed.notes[0].Text == "待修改";
+            ed.SelectMode("文字");
+            ed.OpenText(ed.notes[0].Box, 0);
+            ed.input.Text = "图片标注";
+            ed.grip = 4;
+            ed.grab = new Point(330, 18);
+            ed.beforeDrag = ed.draft.Box;
+            ed.TextMove(new MouseEventArgs(MouseButtons.Left, 1, 345, 22, 0));
+            ed.TextUp();
+            textOk &= ed.draft.Box.X == 345;
+            ed.Update();
+            using (var screenshot = new Bitmap(ed.Width, ed.Height))
+            {
+                ed.DrawToBitmap(screenshot, ed.ClientRectangle);
+                screenshot.Save(Path.Combine(folder, "inline-test.png"), ImageFormat.Png);
+            }
+            ed.FinishText(true);
+            ed.ScaleTo(1.5);
+            ed.SelectMode("文字");
+            ed.BeginStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 534, 45, 0));
+            textOk &= ed.draft != null && ed.input.Text == "图片标注";
+            ed.input.Text = "第一行\r\n第二行";
+            ed.FinishText(true);
+            ed.ScaleTo(1);
+            ed.SelectMode("文字");
+            ed.OpenText(ed.notes[0].Box, 0);
+            var right = ed.input.Right + 5;
+            var bottom = ed.input.Bottom + 5;
+            ed.BeginStroke(null, new MouseEventArgs(MouseButtons.Left, 1, right, bottom, 0));
+            ed.ContinueStroke(null, new MouseEventArgs(MouseButtons.Left, 1, right - 75, bottom + 15, 0));
+            ed.EndStroke(null, new MouseEventArgs(MouseButtons.Left, 1, right - 75, bottom + 15, 0));
+            textOk &= ed.draft.Box.Width == 178 && ed.draft.Text.Contains("第二行");
+            ed.FinishText(false);
+            ed.Undo();
+            ed.SelectMode("打码");
+            ed.BeginStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 327, 10, 0));
+            ed.EndStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 608, 75, 0));
+            textOk &= ed.notes.Count == 0;
+            ed.Undo();
+            textOk &= ed.notes.Count == 1 && ed.notes[0].Text == "图片标注";
             var file = Path.Combine(folder, "editor-output.png");
-            ed.pic.Save(file, ImageFormat.Png);
+            using (var img = ed.Composite()) img.Save(file, ImageFormat.Png);
             bool output = false;
             using (var saved = new Bitmap(file)) output =
                 saved.Width == 620 && saved.GetPixel(25, 85).R > 210 && saved.GetPixel(25, 85).G < 180;
@@ -421,7 +547,33 @@ sealed class Editor : Form
                                DragPreview.ReturnToOrigin(false, 11) &&
                                DragPreview.ReturnToOrigin(false, 3) &&
                                !DragPreview.ReturnToOrigin(false, 1) && !DragPreview.ReturnToOrigin(false, 9);
-            return "RightCancel " + rightCancel + " ManualColor " + manual + " Preview " + ghostOK +
+            bool syncedBeforeRepeat = synced && copies == 14;
+            ed.tools.TestDoubleClick(0);
+            int countBefore = ed.history.Count;
+            for (int n = 0; n < 2; n++)
+            {
+                ed.BeginStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 20, 20 + n * 60, 0));
+                ed.EndStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 120, 60 + n * 60, 0));
+            }
+            bool repeat = ed.continuous && ed.mode == "方框" && ed.history.Count == countBefore + 2;
+            ed.BeginStroke(null, new MouseEventArgs(MouseButtons.Right, 1, 5, 5, 0));
+            repeat &= !ed.continuous && ed.mode == "";
+            ed.tools.TestDoubleClick(5);
+            ed.OpenText(new Rectangle(8, 8, 200, 50), -1);
+            ed.input.Text = "测试";
+            ed.FinishText(true);
+            repeat &= ed.mode == "文字" && ed.continuous;
+            ed.Command("文字");
+            repeat &= ed.mode == "";
+            ed.Command("文字");
+            ed.OpenText(new Rectangle(12, 12, 100, 36), -1);
+            ed.input.Text = "拖动";
+            ed.BeginStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 255, 150, 0));
+            bool directMove = ed.testMove && ed.mode == "" && ed.draft == null &&
+                              ed.notes[ed.notes.Count - 1].Text == "拖动";
+            return "TextToMove " + directMove + " Single " + (once && autoExit) + " Repeat " + repeat +
+                   " AutoCopy " + syncedBeforeRepeat + " Copies " + copies + " InlineText " + textOk +
+                   " RightCancel " + rightCancel + " ManualColor " + manual + " Preview " + ghostOK +
                    " NoScroll " +
                    (!ed.viewport.HorizontalScroll.Visible && !ed.viewport.VerticalScroll.Visible) + " PNG " +
                    output + " Scale " + scaled + " Marks " + marks + " Undo " + undo + " Origin " + original +
@@ -435,7 +587,9 @@ sealed class Editor : Form
         {
             history[0].Dispose();
             history.RemoveAt(0);
+            priorNotes.RemoveAt(0);
         }
+        priorNotes.Add(new List<Note>(notes));
         history.Add((Bitmap)pic.Clone());
         Title();
     }
@@ -443,9 +597,12 @@ sealed class Editor : Form
     {
         if (history.Count == 0)
             return;
+        notes = priorNotes[priorNotes.Count - 1];
+        priorNotes.RemoveAt(priorNotes.Count - 1);
         pic.Dispose();
         pic = history[history.Count - 1];
         history.RemoveAt(history.Count - 1);
+        AutoCopy();
         Title();
         sheet.Invalidate();
     }
@@ -489,8 +646,7 @@ sealed class Editor : Form
                     using (var temp = Graphics.FromImage(small))
                     {
                         temp.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                        temp.DrawImage(history[history.Count - 1], new Rectangle(Point.Empty, small.Size), r,
-                                       GraphicsUnit.Pixel);
+                        temp.DrawImage(pic, new Rectangle(Point.Empty, small.Size), r, GraphicsUnit.Pixel);
                     }
                     g.InterpolationMode = InterpolationMode.NearestNeighbor;
                     g.PixelOffsetMode = PixelOffsetMode.Half;
@@ -501,49 +657,36 @@ sealed class Editor : Form
             }
         }
     }
-    void AddText()
+    Action<Bitmap> testSink;
+    readonly Timer glow = new Timer { Interval = 240 };
+    void AutoCopy()
     {
-        using (var d = new Form { Text = "添加文字", StartPosition = FormStartPosition.CenterParent,
-                                  FormBorderStyle = FormBorderStyle.None, ClientSize = new Size(350, 106),
-                                  TopMost = true })
+        try
         {
-            var t = new TextBox { BackColor = Color.FromArgb(48, 49, 55), ForeColor = Color.White,
-                                  BorderStyle = BorderStyle.None,         Multiline = true,
-                                  Bounds = new Rectangle(8, 8, 334, 54),  Font = Font };
-            var ok = new Button { FlatStyle = FlatStyle.Flat,
-                                  ForeColor = Color.White,
-                                  BackColor = Color.FromArgb(54, 89, 123),
-                                  Text = "添加",
-                                  Bounds = new Rectangle(266, 68, 76, 30),
-                                  DialogResult = DialogResult.OK };
-            Glass.Style(d);
-            var cancel =
-                new Button { Text = "取消", FlatStyle = FlatStyle.Flat,
-                             Bounds = new Rectangle(180, 68, 76, 30), DialogResult = DialogResult.Cancel };
-            d.CancelButton = cancel;
-            d.Controls.Add(cancel);
-            d.Controls.Add(t);
-            d.Controls.Add(ok);
-            d.AcceptButton = ok;
-            if (d.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(t.Text))
-                return;
-            WriteLabel(t.Text);
+            using (var image = Composite())
+            {
+                if (testSink != null)
+                {
+                    testSink(image);
+                    return;
+                }
+                Clipboard.SetImage(image);
+            }
+            BackColor = Color.FromArgb(144, 225, 215);
+            glow.Stop();
+            glow.Start();
         }
-    }
-    void WriteLabel(string text)
-    {
-        Remember();
-        using (var g = Graphics.FromImage(pic)) using (
-            var f = new Font("Microsoft YaHei UI", Math.Max(9, (float)(22 / zoom)),
-                             GraphicsUnit.Pixel)) using (var b = new SolidBrush(ink))
-            g.DrawString(text, f, b, start);
-        sheet.Invalidate();
+        catch (Exception ex)
+        {
+            BackColor = Color.Salmon;
+            tips.Show("复制失败，剪贴板可能仍有旧图。请按 Ctrl + C 重试。" + ex.Message, this, 8, 8, 4000);
+        }
     }
     void Copy()
     {
         try
         {
-            Clipboard.SetImage(pic);
+            using (var image = Composite()) Clipboard.SetImage(image);
             tips.Show("已复制图片", this, 10, 10, 1000);
         }
         catch (Exception ex)
@@ -558,7 +701,7 @@ sealed class Editor : Form
         }) if (d.ShowDialog(this) == DialogResult.OK)
         try
         {
-            pic.Save(d.FileName, ImageFormat.Png);
+            using (var image = Composite()) image.Save(d.FileName, ImageFormat.Png);
         }
         catch (Exception ex)
         {
@@ -575,48 +718,52 @@ sealed class Editor : Form
         bool sent = false;
         try
         {
-            pic.Save(path, ImageFormat.Png);
-            var data = new DataObject();
-            data.SetData(DataFormats.FileDrop, new[] { path });
-            data.SetImage(pic);
-            var original = Location;
-            bool restoreOrigin = false;
-            Point release = Cursor.Position;
-            using (var ghost = new DragPreview(pic))
+            using (var image = Composite())
             {
-                GiveFeedbackEventHandler follow = (s, e) => ghost.Follow();
-                QueryContinueDragEventHandler check = (s, e) =>
+                image.Save(path, ImageFormat.Png);
+                var data = new DataObject();
+                data.SetData(DataFormats.FileDrop, new[] { path });
+                data.SetImage(image);
+                var original = Location;
+                bool restoreOrigin = false;
+                Point release = Cursor.Position;
+                using (var ghost = new DragPreview(image))
                 {
-                    release = Cursor.Position;
-                    restoreOrigin = DragPreview.ReturnToOrigin(e.EscapePressed, e.KeyState);
-                    if (DragPreview.Cancel(e.EscapePressed, e.KeyState,
-                                           (e.KeyState & 1) == 0 && DragPreview.OnDesktop(release)))
-                        e.Action = DragAction.Cancel;
-                };
-                sheet.QueryContinueDrag += check;
-                sheet.GiveFeedback += follow;
-                try
-                {
-                    tools.Hide();
-                    Hide();
-                    ghost.Show();
-                    sent = sheet.DoDragDrop(data, DragDropEffects.Copy) == DragDropEffects.Copy;
-                }
-                finally
-                {
-                    sheet.QueryContinueDrag -= check;
-                    sheet.GiveFeedback -= follow;
-                    ghost.Hide();
-                    if (!sent)
+                    GiveFeedbackEventHandler follow = (s, e) => ghost.Follow();
+                    QueryContinueDragEventHandler check = (s, e) =>
                     {
-                        Location = restoreOrigin ? original
-                                                 : DragPreview.Restore(release, Size,
-                                                                       Screen.FromPoint(release).WorkingArea);
-                        Show();
-                        AlignTools();
-                        Glass.Prepare(tools);
-                        tools.Show(this);
-                        Activate();
+                        release = Cursor.Position;
+                        restoreOrigin = DragPreview.ReturnToOrigin(e.EscapePressed, e.KeyState);
+                        if (DragPreview.Cancel(e.EscapePressed, e.KeyState,
+                                               (e.KeyState & 1) == 0 && DragPreview.OnDesktop(release)))
+                            e.Action = DragAction.Cancel;
+                    };
+                    sheet.QueryContinueDrag += check;
+                    sheet.GiveFeedback += follow;
+                    try
+                    {
+                        tools.Hide();
+                        Hide();
+                        ghost.Show();
+                        sent = sheet.DoDragDrop(data, DragDropEffects.Copy) == DragDropEffects.Copy;
+                    }
+                    finally
+                    {
+                        sheet.QueryContinueDrag -= check;
+                        sheet.GiveFeedback -= follow;
+                        ghost.Hide();
+                        if (!sent)
+                        {
+                            Location = restoreOrigin
+                                           ? original
+                                           : DragPreview.Restore(release, Size,
+                                                                 Screen.FromPoint(release).WorkingArea);
+                            Show();
+                            AlignTools();
+                            Glass.Prepare(tools);
+                            tools.Show(this);
+                            Activate();
+                        }
                     }
                 }
             }
@@ -657,6 +804,9 @@ sealed class Editor : Form
     {
         if (disposing)
         {
+            if (editFont != null)
+                editFont.Dispose();
+            glow.Dispose();
             animation.Dispose();
             shades.Dispose();
             tips.Dispose();

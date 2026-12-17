@@ -18,6 +18,7 @@ using System.Threading.Tasks;
 
 class Entry
 {
+    public string target;
     public string name, path, keys, initials, full, baseName;
     public int rank;
     public M.Imaging.BitmapSource icon;
@@ -34,6 +35,7 @@ class Entry
     {
         name = n;
         path = p;
+        target = p;
         rank = priority;
         baseName = Norm(n);
         var words = Regex.Matches(n, @"[A-Z]+(?=[A-Z][a-z]|[^a-zA-Z]|$)|[A-Z]?[a-z]+|[0-9]+");
@@ -169,13 +171,15 @@ class Shade : Form
         foreach (string dir in File.ReadAllLines(Path.Combine(data, "folders.txt")))
             Scan(dir.Trim(), 3, false, list);
         Catalog.AddPackaged(list);
-        return list
-            .Where(e => !Regex.IsMatch(e.name, @"(?i)unins|uninstall|卸载|crash|helper|update(r)?$|setup|" +
-                                               @"installer|^install|^remove|repair|redist|^维护"))
-            .OrderByDescending(e => e.rank)
-            .GroupBy(e => e.baseName)
-            .Select(g => g.First())
-            .ToList();
+        var unique =
+            list.Where(e => !Regex.IsMatch(e.name, @"(?i)unins|uninstall|卸载|crash|helper|update(r)?$|" +
+                                                   @"setup|installer|^install|^remove|repair|redist|^维护"))
+                .OrderByDescending(e => e.rank)
+                .GroupBy(e => e.baseName)
+                .Select(g => g.First())
+                .ToList();
+        WindowList.Resolve(unique);
+        return unique;
     }
     static void Scan(string dir, int depth, bool shortcuts, List<Entry> list)
     {
@@ -192,6 +196,8 @@ class Shade : Form
                 string alias = "";
                 if (n == "微信" || n.ToLower() == "weixin" || n.ToLower() == "wechat")
                     alias = "wx weixin wechat 微信";
+                if (n == "Microsoft Edge")
+                    alias = "edge msedge";
                 if (n.Contains("谷歌浏览器") || n == "Google Chrome")
                     alias = "chrome gg";
                 list.Add(new Entry(n, p, alias, alias.StartsWith("wx") ? 85 : shortcuts ? 30 : 5));
@@ -489,6 +495,8 @@ class Shade : Form
         }
         if (Protected())
             return;
+        windows.Refresh();
+        view = 0;
         waitingForDrop = false;
         ((C.TextBlock)panel.FindName("Hint")).Text = "搜索应用";
         box.Clear();
@@ -554,7 +562,7 @@ class Shade : Form
         };
         panel.PreviewMouseWheel += (s, e) =>
         {
-            MoveBy(-Math.Sign(e.Delta));
+            Navigate(-Math.Sign(e.Delta));
             e.Handled = true;
         };
         panel.PreviewKeyDown += (s, e) =>
@@ -568,7 +576,9 @@ class Shade : Form
             if (e.Key == I.Key.D && I.Keyboard.Modifiers == I.ModifierKeys.Control)
             {
                 waitingForDrop = !waitingForDrop;
+                view = 0;
                 box.Clear();
+                Search();
                 ((C.TextBlock)panel.FindName("Hint")).Text =
                     waitingForDrop ? "拖入图片编辑   ·   Esc 退出" : "搜索应用";
                 e.Handled = true;
@@ -587,20 +597,23 @@ class Shade : Form
             case I.Key.Left:
                 if (hits.Count == 0)
                     return;
-                goto case I.Key.Up;
-            case I.Key.Up:
                 MoveBy(-1);
+                break;
+            case I.Key.Up:
+                Navigate(-1);
                 break;
             case I.Key.Right:
                 if (hits.Count == 0)
                     return;
-                goto case I.Key.Down;
-            case I.Key.Down:
                 MoveBy(1);
+                break;
+            case I.Key.Down:
+                Navigate(1);
                 break;
             case I.Key.Enter:
                 Launch((I.Keyboard.Modifiers & I.ModifierKeys.Control) != 0,
-                       (I.Keyboard.Modifiers & I.ModifierKeys.Alt) != 0);
+                       (I.Keyboard.Modifiers & I.ModifierKeys.Alt) != 0,
+                       (I.Keyboard.Modifiers & I.ModifierKeys.Shift) != 0);
                 break;
             case I.Key.System:
                 if (e.SystemKey != I.Key.Enter)
@@ -614,6 +627,7 @@ class Shade : Form
         };
         box.TextChanged += (s, e) =>
         {
+            view = 0;
             emptyDeleteAt = null;
             Search();
         };
@@ -685,14 +699,22 @@ class Shade : Form
         rows.Children.Clear();
         ((C.TextBlock)panel.FindName("Hint")).Visibility =
             box.Text.Length == 0 ? W.Visibility.Visible : W.Visibility.Hidden;
-        bool empty = string.IsNullOrWhiteSpace(box.Text);
+        ((C.TextBlock)panel.FindName("Hint")).Text = view < 0         ? "正在运行"
+                                                     : view > 0       ? "最近使用"
+                                                     : waitingForDrop ? "拖入图片编辑   ·   Esc 退出"
+                                                                      : "搜索应用";
+        bool empty = view == 0 && string.IsNullOrWhiteSpace(box.Text);
         ((C.StackPanel)panel.FindName("Results")).Visibility =
             empty ? W.Visibility.Collapsed : W.Visibility.Visible;
         if (empty)
             return;
         if (hits.Count == 0)
         {
-            var hint = Caption(busy ? "正在索引应用…" : "未找到应用，可拖入 EXE 或快捷方式", 18, 180);
+            var hint = Caption(busy       ? "正在索引应用…"
+                               : view > 0 ? "通过 Shade 打开的应用会显示在这里"
+                               : view < 0 ? "暂无可切换的窗口"
+                                          : "未找到应用，可拖入 EXE 或快捷方式",
+                               18, 180);
             hint.Margin = new W.Thickness(22, 22, 0, 22);
             rows.Children.Add(hint);
         }
@@ -712,6 +734,13 @@ class Shade : Form
                                       Background = Tint((byte)(selected ? 40 : 0)) };
             var grid = new C.Grid();
             card.Child = grid;
+            if (windows.Running(a))
+                grid.Children.Add(
+                    new C.Border { Width = 15, Height = 3, CornerRadius = new W.CornerRadius(2),
+                                   Background = new M.SolidColorBrush(M.Color.FromRgb(146, 211, 255)),
+                                   HorizontalAlignment = W.HorizontalAlignment.Center,
+                                   VerticalAlignment = W.VerticalAlignment.Bottom,
+                                   Margin = new W.Thickness(0, 0, 0, 6) });
             if (a.icon == null)
             {
                 try
@@ -751,7 +780,8 @@ class Shade : Form
                 if (e.ChangedButton == I.MouseButton.Left || e.ChangedButton == I.MouseButton.Right)
                 {
                     pos = index;
-                    Launch(false, e.ChangedButton == I.MouseButton.Right);
+                    Launch(false, e.ChangedButton == I.MouseButton.Right,
+                           (I.Keyboard.Modifiers & I.ModifierKeys.Shift) != 0);
                 }
             };
             rows.Children.Add(card);
@@ -841,10 +871,39 @@ class Shade : Form
                           });
     }
     readonly Usage usage = new Usage(Path.Combine(data, "usage.tsv"));
+    readonly WindowList windows = new WindowList();
+    int view;
+    void Navigate(int direction)
+    {
+        if (box.Text.Length != 0)
+        {
+            MoveBy(direction);
+            return;
+        }
+        if (direction == 0)
+            return;
+        if (view == direction)
+        {
+            if (pos + 1 >= hits.Count)
+            {
+                pos = offset = 0;
+                Render();
+            }
+            else
+                MoveBy(1);
+            return;
+        }
+        windows.Refresh();
+        waitingForDrop = false;
+        view = direction;
+        Search();
+    }
     void Search()
     {
         pos = offset = 0;
-        hits = usage.Results(all, Entry.Norm(box.Text));
+        hits = view < 0   ? windows.Active(all)
+               : view > 0 ? usage.Recent(all.Concat(windows.Active(all)).ToList())
+                          : usage.Results(all, Entry.Norm(box.Text));
         Render();
     }
     void MoveBy(int i)
@@ -853,12 +912,13 @@ class Shade : Form
         offset = Math.Max(pos - 5, Math.Min(offset, pos));
         Render();
     }
-    void Launch(bool admin = false, bool reveal = false)
+    void Launch(bool admin = false, bool reveal = false, bool fresh = false)
     {
         if (hits.Count == 0 || box.Text.Length > 0 && Entry.Norm(box.Text) == "")
             return;
         var chosen = hits[pos];
         string p = chosen.path;
+        windows.Refresh();
         panel.Hide();
         try
         {
@@ -867,6 +927,18 @@ class Shade : Form
                 Process.Start("explorer.exe", "/select,\"" + p + "\"");
                 return;
             }
+            if (!fresh && !admin && !reveal && windows.Switch(chosen, Tip))
+            {
+                usage.Record(chosen);
+                return;
+            }
+            if (view < 0 && !fresh && !admin && !reveal)
+            {
+                Tip("这个窗口已经关闭");
+                return;
+            }
+            if (fresh && !reveal && WindowList.IsBrowser(chosen) && File.Exists(chosen.target))
+                p = chosen.target;
             bool packaged = p.StartsWith(Catalog.Prefix, StringComparison.Ordinal);
             if (packaged && reveal)
             {
@@ -885,6 +957,8 @@ class Shade : Form
                                  p)
                            : new ProcessStartInfo(p);
             info.UseShellExecute = true;
+            if (fresh && WindowList.IsBrowser(chosen) && p == chosen.target)
+                info.Arguments = "--new-window";
             if (File.Exists(p))
                 info.WorkingDirectory = Path.GetDirectoryName(p);
             if (admin)
@@ -996,7 +1070,7 @@ class Shade : Form
                        (s, e) => Process.Start("notepad.exe", Path.Combine(data, "folders.txt")));
         menu.Items.Add("编辑游戏进程名单", null, (s, e) => Process.Start("notepad.exe", games));
         menu.Items.Add("重新注册快捷键", null, (s, e) => Rebind());
-        menu.Items.Add("清空应用使用次数", null,
+        menu.Items.Add("清空使用次数和最近记录", null,
                        (s, e) =>
                        {
                            try
@@ -1054,6 +1128,7 @@ class Shade : Form
         tray.ContextMenuStrip = menu;
         tray.Visible = true;
         tray.DoubleClick += (s, e) => Toggle();
+        windows.Start();
         BindKeys();
         Search();
         PreparePanel();
@@ -1110,6 +1185,7 @@ class Shade : Form
     void Preview()
     {
         all = Index();
+        windows.Refresh();
         box.Text = "chat";
         Search();
         Place();
@@ -1146,6 +1222,12 @@ class Shade : Form
         Place();
         bool reset = Math.Abs(panel.Left - original) < 1;
         bool empty = hits.Count == 0 && rows.Children.Count == 0;
+        Navigate(-1);
+        bool navigation = view == -1;
+        Navigate(1);
+        navigation &= view == 1;
+        view = 0;
+        Search();
         bool del = !DoubleDelete(I.Key.Back, false, 50) && !DoubleDelete(I.Key.Back, true, 60) &&
                    DoubleDelete(I.Key.Back, false, 200) && !DoubleDelete(I.Key.Delete, false, 300) &&
                    !DoubleDelete(I.Key.Delete, false, 1000) && DoubleDelete(I.Key.Delete, false, 1100);
@@ -1161,9 +1243,9 @@ class Shade : Form
         box.Text = "notepad";
         int exact = rows.Children.Count;
         File.WriteAllText(Path.Combine(data, "layout.txt"),
-                          "Delete " + del + " SnipShown " + shown + " Reset " + reset + " Empty " + empty +
-                              " Height " + full + " Size " + bmp.PixelWidth + "x" + bmp.PixelHeight +
-                              " Max " + count + " Unique " + exact);
+                          "Lists " + navigation + " Delete " + del + " SnipShown " + shown + " Reset " +
+                              reset + " Empty " + empty + " Height " + full + " Size " + bmp.PixelWidth +
+                              "x" + bmp.PixelHeight + " Max " + count + " Unique " + exact);
         panel.Hide();
     }
     [STAThread]
@@ -1201,12 +1283,21 @@ class Shade : Form
             history = new Usage(historyFile);
             results.Add("Learning " + (learning && history.Results(pool, "wor").First() == dummy &&
                                        history.Results(pool, "word").First() == word));
+            results.Add("Recent " + (history.Recent(pool.ToList()).SequenceEqual(new[] { dummy, word })));
+            using (var windows = new WindowList())
+            {
+                windows.Refresh();
+                var edgeEntry = entries.FirstOrDefault(a => a.baseName == "microsoftedge");
+                results.Add("Edge " + (edgeEntry != null && WindowList.IsBrowser(edgeEntry)) + " Active " +
+                            windows.Active(entries).Count + " EdgeRunning " +
+                            (edgeEntry != null && windows.Running(edgeEntry)));
+            }
             history.Clear();
             results.Add("Reset " + (new FileInfo(historyFile).Length == 0));
             var testUsage = new Usage(null);
-            foreach (var q in new[] { "chat", "chatgpt", "gpt", "wor", "word", "workbuddy", "dsh", "wx",
-                                      "微信", "weixin", "powershell", "ps", "jsb", "jsq", "rwglq", "cmd",
-                                      "wj", "zzzzxxxxxxx" })
+            foreach (var q in new[] { "edge", "chat", "chatgpt", "gpt", "wor", "word", "workbuddy", "dsh",
+                                      "wx", "微信", "weixin", "powershell", "ps", "jsb", "jsq", "rwglq",
+                                      "cmd", "wj", "zzzzxxxxxxx" })
             {
                 var match = testUsage.Results(entries, q).FirstOrDefault();
                 results.Add(q + " " + (match == null ? "-" : match.name));
@@ -1251,6 +1342,7 @@ class Shade : Form
                     File.WriteAllText(Path.Combine(data, "login.txt"), DateTime.Now.ToString("s") + (" read" +
                                                                                                      "y"));
                 W.Threading.Dispatcher.Run();
+                shade.windows.Dispose();
                 shade.tray.Dispose();
             }
         }

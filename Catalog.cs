@@ -96,6 +96,13 @@ sealed class Usage
 {
     readonly Dictionary<string, int> counts = new Dictionary<string, int>();
     readonly string file;
+    readonly List<string> recent = new List<string>();
+    public List<Entry> Recent(List<Entry> all)
+    {
+        return recent.Select(key => all.FirstOrDefault(a => a.baseName == key))
+            .Where(a => a != null)
+            .ToList();
+    }
     public Usage(string path)
     {
         file = path;
@@ -106,7 +113,10 @@ sealed class Usage
                 {
                     var pair = line.Split('\t');
                     int count;
-                    if (pair.Length == 2 && int.TryParse(pair[1], out count) && count > 0)
+                    if (pair.Length == 3 && pair[2] == "recent" && !recent.Contains(pair[0]) &&
+                        recent.Count < 24)
+                        recent.Add(pair[0]);
+                    if (pair.Length >= 2 && int.TryParse(pair[1], out count) && count > 0)
                         counts[pair[0]] = count;
                 }
         }
@@ -119,6 +129,10 @@ sealed class Usage
     }
     public void Record(Entry app)
     {
+        recent.Remove(app.baseName);
+        recent.Insert(0, app.baseName);
+        if (recent.Count > 24)
+            recent.RemoveAt(24);
         int n;
         counts.TryGetValue(app.baseName, out n);
         counts[app.baseName] = Math.Min(n, 999999) + 1;
@@ -127,6 +141,7 @@ sealed class Usage
     public void Clear()
     {
         counts.Clear();
+        recent.Clear();
         Save();
     }
     void Save()
@@ -134,7 +149,11 @@ sealed class Usage
         if (file == null)
             return;
         var temp = file + ".new";
-        File.WriteAllLines(temp, counts.Select(p => p.Key + "\t" + p.Value));
+        File.WriteAllLines(
+            temp,
+            recent.Where(counts.ContainsKey)
+                .Select(k => k + "\t" + counts[k] + "\trecent")
+                .Concat(counts.Where(p => !recent.Contains(p.Key)).Select(p => p.Key + "\t" + p.Value)));
         if (File.Exists(file))
             File.Replace(temp, file, null);
         else

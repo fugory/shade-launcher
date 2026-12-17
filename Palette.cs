@@ -5,15 +5,16 @@ using System.Windows.Forms;
 
 sealed class Palette : Form
 {
-    readonly string[] names = { "方框", "圆圈", "箭头", "画笔", "打码", "文字",
-                                "颜色", "撤销", "保存", "复制", "关闭" };
+    readonly string[] names = { "方框", "圆圈", "箭头", "画笔", "打码",
+                                "文字", "颜色", "撤销", "保存", "关闭" };
     readonly ToolTip tips = new ToolTip { InitialDelay = 250, ReshowDelay = 100 };
-    readonly int[] xs = new int[11];
+    readonly int[] xs = new int[10];
     readonly Action<string> action;
     int hot = -1;
     public string Selected = "";
     public Color Ink;
-    public bool CanUndo;
+    public bool CanUndo, Continuous;
+    readonly Action<string> repeat;
     protected override bool ShowWithoutActivation
     {
         get {
@@ -28,8 +29,10 @@ sealed class Palette : Form
             return cp;
         }
     }
-    public Palette(Action<string> act)
+    public Palette(Action<string> act, Action<string> repeatAction)
     {
+        repeat = repeatAction;
+        SetStyle(ControlStyles.StandardDoubleClick, true);
         action = act;
         Text = "Shade 工具";
         FormBorderStyle = FormBorderStyle.None;
@@ -57,9 +60,9 @@ sealed class Palette : Form
             hot = n;
             Cursor = n < 0 ? Cursors.Default : Cursors.Hand;
             tips.SetToolTip(this, n < 0 ? ""
-                                        : names[n] + (n == 7   ? "  Ctrl + Z"
+                                        : names[n] + (n < 6    ? "  ·  双击连续使用"
+                                                      : n == 7 ? "  Ctrl + Z"
                                                       : n == 8 ? "  Ctrl + S"
-                                                      : n == 9 ? "  Ctrl + C"
                                                                : ""));
             Invalidate();
         };
@@ -69,12 +72,24 @@ sealed class Palette : Form
             Invalidate();
         };
 
+        MouseDoubleClick += (s, e) =>
+        {
+            int n = Hit(e.Location);
+            if (n >= 0 && n < 6 && e.Button == MouseButtons.Left)
+                repeat(names[n]);
+        };
         MouseClick += (s, e) =>
         {
             int n = Hit(e.Location);
             if (n >= 0 && e.Button == MouseButtons.Left)
                 action(names[n]);
         };
+    }
+    internal void TestDoubleClick(int index)
+    {
+        var pt = xs[index] + 18;
+        OnMouseClick(new MouseEventArgs(MouseButtons.Left, 1, pt, 25, 0));
+        OnMouseDoubleClick(new MouseEventArgs(MouseButtons.Left, 2, pt, 25, 0));
     }
     int Hit(Point p)
     {
@@ -126,8 +141,7 @@ sealed class Palette : Form
                     var bg = new SolidBrush(active ? Color.FromArgb(94, 103, 165, 235)
                                                    : Color.FromArgb(38, 245, 248, 255))) g.FillPath(bg, path);
             Color c = active               ? Color.FromArgb(146, 207, 255)
-                      : i == 10            ? Color.FromArgb(250, 132, 125)
-                      : i == 9             ? Color.FromArgb(121, 227, 194)
+                      : i == 9             ? Color.FromArgb(250, 132, 125)
                       : i == 7 && !CanUndo ? Color.DimGray
                                            : Color.FromArgb(221, 224, 230);
             var state = g.Save();
@@ -188,20 +202,18 @@ sealed class Palette : Form
                     l(4, 20, 20, 20);
                     l(20, 20, 20, 16);
                     break;
-                case 10:
+                case 9:
                     l(5, 5, 19, 19);
                     l(5, 19, 19, 5);
-                    break;
-                case 9:
-                    using (var r = Round(8, 8, 13, 13, 3)) g.DrawPath(p, r);
-                    l(4, 15, 3, 15);
-                    l(3, 15, 3, 3);
-                    l(3, 3, 15, 3);
-                    l(15, 3, 15, 4);
                     break;
                 }
             }
             g.Restore(state);
+            if (active && Continuous)
+            {
+                g.FillEllipse(Brushes.LightSkyBlue, x + 25, 9, 5, 5);
+                g.FillEllipse(Brushes.LightSkyBlue, x + 31, 9, 5, 5);
+            }
         }
     }
     protected override void Dispose(bool disposing)
