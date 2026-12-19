@@ -222,7 +222,7 @@ class Shade : Form
     NotifyIcon tray = new NotifyIcon();
     List<Entry> all = new List<Entry>(), hits = new List<Entry>();
     int pos, offset;
-    bool busy, paused, capturing, primary, secondary;
+    bool busy, paused, capturing, primary, secondary, privateKey;
     string[] excluded = {};
     static bool GameName(string name)
     {
@@ -384,10 +384,10 @@ class Shade : Form
             return new Bitmap(source);
         }
     }
-    void Edit(Bitmap b, Point? origin = null)
+    void Edit(Bitmap b, Point? origin = null, bool privacy = false)
     {
         panel.Hide();
-        var editor = new Editor(b, origin);
+        var editor = new Editor(b, origin, privacy);
         editor.Show();
         editor.Activate();
     }
@@ -873,14 +873,14 @@ class Shade : Form
         {
             if (m.WParam.ToInt32() == 1)
                 Toggle();
-            else if (m.WParam.ToInt32() == 2 && (probe || !Protected()))
-                CaptureArea();
+            else if ((m.WParam.ToInt32() == 2 || m.WParam.ToInt32() == 3) && (probe || !Protected()))
+                CaptureArea(m.WParam.ToInt32() == 3);
             return;
         }
         base.WndProc(ref m);
     }
     bool probe, shown;
-    void CaptureArea()
+    void CaptureArea(bool privacy = false)
     {
         if (capturing)
             return;
@@ -888,7 +888,7 @@ class Shade : Form
         capturing = true;
         try
         {
-            using (var snip = new Snip(probe ? new Bitmap(400, 300) : null))
+            using (var snip = new Snip(probe ? new Bitmap(400, 300) : null, privacy))
             {
                 if (probe)
                 {
@@ -901,7 +901,7 @@ class Shade : Form
                 }
                 snip.ShowDialog();
                 if (snip.Result != null)
-                    Edit(snip.Result, snip.Origin);
+                    Edit(snip.Result, snip.Origin, privacy);
             }
         }
         catch (Exception ex)
@@ -1090,7 +1090,8 @@ class Shade : Form
             return;
         UnregisterHotKey(Handle, 1);
         UnregisterHotKey(Handle, 2);
-        primary = secondary = false;
+        UnregisterHotKey(Handle, 3);
+        primary = secondary = privateKey = false;
         BindKeys();
     }
     void BindKeys()
@@ -1102,12 +1103,15 @@ class Shade : Form
         }
         if (!secondary)
             secondary = RegisterHotKey(Handle, 2, 0x4003, 32);
+        if (!privateKey)
+            privateKey = RegisterHotKey(Handle, 3, 0x4007, 32);
         bool fallback = !primary && RegisterHotKey(Handle, 1, 0x4005, 32);
         string status = "Shade · " +
                         (primary    ? "Alt + Space"
                          : fallback ? "Alt + Shift + Space"
                                     : "快捷键被占用") +
-                        (secondary ? " · 截图 Ctrl+Alt+Space" : " · 截图键被占用");
+                        (secondary ? " · 截图 Ctrl+Alt+Space" : " · 截图键被占用") +
+                        (privateKey ? " · 隐私 +Shift" : " · 隐私键被占用");
         if (status != tray.Text)
         {
             tray.Text = status;
@@ -1120,6 +1124,17 @@ class Shade : Form
         if (preview)
             return;
         var menu = new ContextMenuStrip();
+        menu.Items.Add("隐私截图    Ctrl + Alt + Shift + 空格", null,
+                       (s, e) =>
+                       {
+                           var delay = new Timer { Interval = 240 };
+                           delay.Tick += (a, b) =>
+                           {
+                               delay.Dispose();
+                               CaptureArea(true);
+                           };
+                           delay.Start();
+                       });
         menu.Items.Add("区域截图    Ctrl + Alt + 空格", null,
                        (s, e) =>
                        {
@@ -1193,7 +1208,8 @@ class Shade : Form
             {
                 UnregisterHotKey(Handle, 1);
                 UnregisterHotKey(Handle, 2);
-                primary = secondary = false;
+                UnregisterHotKey(Handle, 3);
+                primary = secondary = privateKey = false;
             }
             else
                 BindKeys();
@@ -1244,9 +1260,9 @@ class Shade : Form
                 return;
             if (checks == 6 || checks == 30 || checks == 90)
                 Rebind();
-            else if (!primary || !secondary)
+            else if (!primary || !secondary || !privateKey)
                 BindKeys();
-            if (checks == 12 && (!primary || !secondary))
+            if (checks == 12 && (!primary || !secondary || !privateKey))
                 Tip(tray.Text);
         };
         retry.Start();
@@ -1406,15 +1422,20 @@ class Shade : Form
         probe = true;
         var message = Message.Create(Handle, 0x312, (IntPtr)2, (IntPtr)0x200003);
         WndProc(ref message);
+        bool normalShown = shown;
+        shown = false;
+        var privateMessage = Message.Create(Handle, 0x312, (IntPtr)3, (IntPtr)0x200007);
+        WndProc(ref privateMessage);
         probe = false;
         box.Text = "a";
         int count = rows.Children.Count;
         box.Text = "notepad";
         int exact = rows.Children.Count;
         File.WriteAllText(Path.Combine(data, "layout.txt"),
-                          "Lists " + navigation + " Delete " + del + " SnipShown " + shown + " Reset " +
-                              reset + " Empty " + empty + " Height " + full + " Size " + bmp.PixelWidth +
-                              "x" + bmp.PixelHeight + " Max " + count + " Unique " + exact);
+                          "Lists " + navigation + " Delete " + del + " SnipShown " + normalShown +
+                              " PrivateShown " + shown + " Reset " + reset + " Empty " + empty +
+                              " Height " + full + " Size " + bmp.PixelWidth + "x" + bmp.PixelHeight +
+                              " Max " + count + " Unique " + exact);
         panel.Hide();
     }
     [STAThread]
@@ -1432,7 +1453,9 @@ class Shade : Form
         if (args.Contains("--test"))
         {
             var entries = Task.Run(() => Index()).GetAwaiter().GetResult();
-            var results = new List<string> { "Count " + entries.Count, "Crop " + Snip.Check(),
+            var results = new List<string> { "Count " + entries.Count,
+                                             "Privacy " + (Snip.CheckPrivacy() && Editor.CheckPrivacy()),
+                                             "Crop " + Snip.Check(),
                                              "Game " + (GameName("Overwatch") &&
                                                         GameName("DeltaForceClient-Win64-Shipping") &&
                                                         !GameName("notepad")),
@@ -1526,7 +1549,7 @@ class Snip : Form
     Point start;
     Rectangle area;
     bool selecting;
-    public Snip(Bitmap test = null)
+    public Snip(Bitmap test = null, bool privacy = false)
     {
         var b = test == null ? SystemInformation.VirtualScreen : new Rectangle(0, 0, test.Width, test.Height);
         FormBorderStyle = FormBorderStyle.None;
@@ -1578,16 +1601,30 @@ class Snip : Form
             {
                 Origin = PointToScreen(area.Location);
                 Result = frame.Clone(area, frame.PixelFormat);
-                try
-                {
-                    Clipboard.SetImage(Result);
-                }
-                catch (ExternalException)
-                {
-                }
+                if (!privacy)
+                    try
+                    {
+                        Clipboard.SetImage(Result);
+                    }
+                    catch (ExternalException)
+                    {
+                    }
             }
             Close();
         };
+    }
+    [DllImport("user32")]
+    static extern uint GetClipboardSequenceNumber();
+    public static bool CheckPrivacy()
+    {
+        uint before = GetClipboardSequenceNumber();
+        using (var snip = new Snip(new Bitmap(200, 120), true))
+        {
+            snip.OnMouseDown(new MouseEventArgs(MouseButtons.Left, 1, 20, 20, 0));
+            snip.OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, 120, 80, 0));
+            using (var image = snip.Result) return image != null && image.Width == 100 &&
+                image.Height == 60 && before == GetClipboardSequenceNumber();
+        }
     }
     public static bool Check()
     {

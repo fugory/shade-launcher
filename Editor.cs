@@ -140,10 +140,12 @@ sealed partial class Editor : Form
         tools.CanUndo = history.Count > 0;
         tools.Invalidate();
     }
-    public Editor(Bitmap image, Point? origin = null)
+    readonly bool privacy;
+    public Editor(Bitmap image, Point? origin = null, bool privacy = false)
     {
         pic = image;
-        Text = "Shade 图片";
+        this.privacy = privacy;
+        Text = privacy ? "Shade 隐私截图" : "Shade 图片";
         Font = new Font("Microsoft YaHei UI", 9);
         ForeColor = Color.White;
         BackColor = Color.FromArgb(93, 102, 113);
@@ -153,7 +155,7 @@ sealed partial class Editor : Form
         TopMost = true;
         ShowInTaskbar = false;
         KeyPreview = true;
-        tools = new Palette(Command, RepeatTool);
+        tools = new Palette(Command, RepeatTool, privacy);
         glow.Tick += (s, e) =>
         {
             glow.Stop();
@@ -404,6 +406,44 @@ sealed partial class Editor : Form
         AutoCopy();
         CompleteMark();
         sheet.Invalidate();
+    }
+    public static bool CheckPrivacy()
+    {
+        using (var ed = new Editor(new Bitmap(320, 180), null, true))
+        {
+            int copies = 0;
+            Color copied = Color.Empty;
+            ed.testSink = img =>
+            {
+                copies++;
+                copied = img.GetPixel(44, 44);
+            };
+            ed.Opacity = 0;
+            ed.Show();
+            ed.OpenText(new Rectangle(8, 8, 200, 50), -1);
+            ed.input.Text = "private";
+            ed.FinishText(true);
+            ed.Undo();
+            using (var g = Graphics.FromImage(ed.pic)) g.Clear(Color.White);
+            ed.pic.SetPixel(44, 44, Color.Black);
+            ed.SelectMode("打码");
+            ed.BeginStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 20, 20, 0));
+            ed.EndStroke(null, new MouseEventArgs(MouseButtons.Left, 1, 100, 100, 0));
+            if (copies != 0 || ed.pic.GetPixel(44, 44).ToArgb() == Color.Black.ToArgb())
+                return false;
+            ed.Copy();
+            using (var image = ed.Composite()) using (var png = new MemoryStream())
+            {
+                string path = null;
+                var data = ed.DragData(image, png, ref path);
+                if (path != null || data.GetDataPresent(DataFormats.FileDrop) || !data.ContainsImage())
+                    return false;
+                using (var result = new Bitmap(png)) if (result.GetPixel(44, 44).ToArgb() !=
+                                                         copied.ToArgb()) return false;
+            }
+            ed.Undo();
+            return copies == 1 && ed.pic.GetPixel(44, 44).ToArgb() == Color.Black.ToArgb();
+        }
     }
     public static string Test(string folder)
     {
@@ -661,6 +701,8 @@ sealed partial class Editor : Form
     readonly Timer glow = new Timer { Interval = 240 };
     void AutoCopy()
     {
+        if (privacy)
+            return;
         try
         {
             using (var image = Composite())
@@ -686,7 +728,15 @@ sealed partial class Editor : Form
     {
         try
         {
-            using (var image = Composite()) Clipboard.SetImage(image);
+            using (var image = Composite())
+            {
+                if (testSink != null)
+                {
+                    testSink(image);
+                    return;
+                }
+                Clipboard.SetImage(image);
+            }
             tips.Show("已复制图片", this, 10, 10, 1000);
         }
         catch (Exception ex)
@@ -712,18 +762,34 @@ sealed partial class Editor : Form
     {
         MessageBox.Show(this, ex.Message, "Shade");
     }
+    // Private drags never advertise a file, including when a target rejects the drop.
+    DataObject DragData(Bitmap image, MemoryStream png, ref string path)
+    {
+        var data = new DataObject();
+        if (privacy)
+        {
+            image.Save(png, ImageFormat.Png);
+            png.Position = 0;
+            data.SetData("PNG", false, png);
+        }
+        else
+        {
+            path = Path.Combine(Path.GetTempPath(), "shade-" + Guid.NewGuid().ToString("N") + ".png");
+            image.Save(path, ImageFormat.Png);
+            data.SetData(DataFormats.FileDrop, new[] { path });
+        }
+        data.SetImage(image);
+        return data;
+    }
     void ExportDrag()
     {
-        string path = Path.Combine(Path.GetTempPath(), "shade-" + Guid.NewGuid().ToString("N") + ".png");
+        string path = null;
         bool sent = false;
         try
         {
-            using (var image = Composite())
+            using (var image = Composite()) using (var png = privacy ? new MemoryStream() : null)
             {
-                image.Save(path, ImageFormat.Png);
-                var data = new DataObject();
-                data.SetData(DataFormats.FileDrop, new[] { path });
-                data.SetImage(image);
+                var data = DragData(image, png, ref path);
                 var original = Location;
                 bool restoreOrigin = false;
                 Point release = Cursor.Position;
@@ -754,7 +820,7 @@ sealed partial class Editor : Form
                         ghost.Hide();
                         if (!sent)
                         {
-                            Location = restoreOrigin
+                            Location = privacy || restoreOrigin
                                            ? original
                                            : DragPreview.Restore(release, Size,
                                                                  Screen.FromPoint(release).WorkingArea);
@@ -774,6 +840,11 @@ sealed partial class Editor : Form
         }
         if (sent)
         {
+            if (privacy)
+            {
+                Close();
+                return;
+            }
             AppDomain.CurrentDomain.ProcessExit += (s, e) => Cleanup(path);
             var timer = new Timer { Interval = 120000 };
             timer.Tick += (s, e) =>
@@ -791,7 +862,8 @@ sealed partial class Editor : Form
     {
         try
         {
-            File.Delete(path);
+            if (path != null)
+                File.Delete(path);
         }
         catch (IOException)
         {

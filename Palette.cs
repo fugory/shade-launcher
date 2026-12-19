@@ -10,6 +10,7 @@ sealed class Palette : Form
     readonly ToolTip tips = new ToolTip { InitialDelay = 250, ReshowDelay = 100 };
     readonly int[] xs = new int[10];
     readonly Action<string> action;
+    readonly bool privacy;
     int hot = -1;
     public string Selected = "";
     public Color Ink;
@@ -29,8 +30,9 @@ sealed class Palette : Form
             return cp;
         }
     }
-    public Palette(Action<string> act, Action<string> repeatAction)
+    public Palette(Action<string> act, Action<string> repeatAction, bool privacy = false)
     {
+        this.privacy = privacy;
         repeat = repeatAction;
         SetStyle(ControlStyles.StandardDoubleClick, true);
         action = act;
@@ -42,7 +44,7 @@ sealed class Palette : Form
         TopMost = true;
         DoubleBuffered = true;
         BackColor = Glass.Base;
-        int x = 8;
+        int x = privacy ? 52 : 8;
         for (int i = 0; i < names.Length; i++)
         {
             if (i == 7 || i == 8)
@@ -59,11 +61,12 @@ sealed class Palette : Form
                 return;
             hot = n;
             Cursor = n < 0 ? Cursors.Default : Cursors.Hand;
-            tips.SetToolTip(this, n < 0 ? ""
-                                        : names[n] + (n < 6    ? "  ·  双击连续使用"
-                                                      : n == 7 ? "  Ctrl + Z"
-                                                      : n == 8 ? "  Ctrl + S"
-                                                               : ""));
+            tips.SetToolTip(this, n == -2 ? "隐私截图 · 不自动复制 · Ctrl + C 复制当前图片"
+                                  : n < 0 ? ""
+                                          : names[n] + (n < 6    ? "  ·  双击连续使用"
+                                                        : n == 7 ? "  Ctrl + Z"
+                                                        : n == 8 ? "  Ctrl + S"
+                                                                 : ""));
             Invalidate();
         };
         MouseLeave += (s, e) =>
@@ -93,6 +96,8 @@ sealed class Palette : Form
     }
     int Hit(Point p)
     {
+        if (privacy && p.X < 45)
+            return -2;
         for (int n = 0; n < xs.Length; n++)
             if (new Rectangle(xs[n], 5, 36, 40).Contains(p))
                 return n;
@@ -131,6 +136,16 @@ sealed class Palette : Form
             g.DrawPath(edge, outline);
             foreach (int n in new[] { 7, 8 })
                 g.DrawLine(edge, xs[n] - 7, 14, xs[n] - 7, 36);
+        }
+        if (privacy)
+        {
+            using (var p = new Pen(Color.FromArgb(131, 225, 209), 1.8f))
+            {
+                g.DrawArc(p, 20, 14, 10, 12, 180, 180);
+                using (var r = Round(17, 20, 16, 13, 3)) g.DrawPath(p, r);
+                g.DrawLine(p, 25, 25, 25, 28);
+            }
+            using (var p = new Pen(Color.FromArgb(68, 255, 255, 255))) g.DrawLine(p, 45, 14, 45, 36);
         }
         for (int i = 0; i < xs.Length; i++)
         {

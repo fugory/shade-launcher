@@ -1,5 +1,27 @@
 # Shade 更新日志
 
+## [18.0.0](https://github.com/fugory/shade-launcher/releases/tag/v18.0.0) · 2026-12-19
+
+**要先遮住敏感信息再复制，按 Ctrl + Alt + Shift + 空格。** 也可以右击托盘图标选择「隐私截图」。工具栏左侧的薄荷绿小锁表示这张图处于隐私模式。
+
+| 操作 | 普通截图 | 隐私截图 |
+| --- | --- | --- |
+| 快捷键 | Ctrl + Alt + 空格 | Ctrl + Alt + Shift + 空格 |
+| 截图、确认编辑或撤销 | 自动更新剪贴板 | 保留剪贴板原有内容 |
+| Ctrl 拖出图片 | 提供临时 PNG 文件和位图 | 仅传递内存中的成图，不创建临时文件 |
+
+### 分享前请检查画面
+
+隐私模式不会自动打码。确认遮挡完成后，按 **Ctrl + C** 复制当前图片，或按 **Ctrl + S** 保存 PNG。手动复制的内容仍可能进入系统剪贴板历史，接收软件也可能保留副本。
+
+只接受文件的软件可能拒绝隐私拖放。拖放取消或被拒绝时，图片会回到原位，可以改用复制粘贴。
+
+### 安装与升级
+
+下载 **Shade-Windows.zip**，完整解压后双击 **Shade.exe**。默认在托盘运行，按 **Alt + 空格** 搜索。需要 Windows 10 / 11 x64 和 .NET Framework 4.8，程序未签名。
+
+升级前请保存悬浮图片并从托盘退出旧版。更换目录后重新勾选登录启动。[反馈问题或建议](https://github.com/fugory/shade-launcher/issues/new/choose)
+
 ## [17.0.0](https://github.com/fugory/shade-launcher/releases/tag/v17.0.0) · 2026-12-18
 
 本次合并发布 16 和 17 版。输入 `caht` 也能找到 ChatGPT，输入 `stema` 可找到 Steam。
