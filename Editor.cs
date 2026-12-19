@@ -435,11 +435,23 @@ sealed partial class Editor : Form
             using (var image = ed.Composite()) using (var png = new MemoryStream())
             {
                 string path = null;
-                var data = ed.DragData(image, png, ref path);
-                if (path != null || data.GetDataPresent(DataFormats.FileDrop) || !data.ContainsImage())
+                try
+                {
+                    var data = ed.DragData(image, png, ref path);
+                    var paths = data.GetFileDropList();
+                    if (paths.Count != 1 || paths[0] != path || !data.ContainsImage())
+                        return false;
+                    using (var file = new Bitmap(path)) if (file.GetPixel(44, 44).ToArgb() !=
+                                                            copied.ToArgb()) return false;
+                    using (var result = new Bitmap(png)) if (result.GetPixel(44, 44).ToArgb() !=
+                                                             copied.ToArgb()) return false;
+                }
+                finally
+                {
+                    DragFiles.Current.Finish(path, false);
+                }
+                if (File.Exists(path))
                     return false;
-                using (var result = new Bitmap(png)) if (result.GetPixel(44, 44).ToArgb() !=
-                                                         copied.ToArgb()) return false;
             }
             ed.Undo();
             return copies == 1 && ed.pic.GetPixel(44, 44).ToArgb() == Color.Black.ToArgb();
@@ -762,29 +774,25 @@ sealed partial class Editor : Form
     {
         MessageBox.Show(this, ex.Message, "Shade");
     }
-    // Private drags never advertise a file, including when a target rejects the drop.
+    // Share only the flattened canvas. No undo data or unedited source layer.
     DataObject DragData(Bitmap image, MemoryStream png, ref string path)
     {
         var data = new DataObject();
+        path = DragFiles.Current.Write(image, png);
+        data.SetData(DataFormats.FileDrop, new[] { path });
+        data.SetImage(image);
         if (privacy)
         {
-            image.Save(png, ImageFormat.Png);
-            png.Position = 0;
+
             data.SetData("PNG", false, png);
         }
-        else
-        {
-            path = Path.Combine(Path.GetTempPath(), "shade-" + Guid.NewGuid().ToString("N") + ".png");
-            image.Save(path, ImageFormat.Png);
-            data.SetData(DataFormats.FileDrop, new[] { path });
-        }
-        data.SetImage(image);
         return data;
     }
     void ExportDrag()
     {
         string path = null;
         bool sent = false;
+        Exception failure = null;
         try
         {
             using (var image = Composite()) using (var png = privacy ? new MemoryStream() : null)
@@ -836,41 +844,16 @@ sealed partial class Editor : Form
         }
         catch (Exception ex)
         {
-            Error(ex);
+            failure = ex;
         }
+        finally
+        {
+            DragFiles.Current.Finish(path, sent);
+        }
+        if (failure != null)
+            Error(failure);
         if (sent)
-        {
-            if (privacy)
-            {
-                Close();
-                return;
-            }
-            AppDomain.CurrentDomain.ProcessExit += (s, e) => Cleanup(path);
-            var timer = new Timer { Interval = 120000 };
-            timer.Tick += (s, e) =>
-            {
-                timer.Dispose();
-                Cleanup(path);
-            };
-            timer.Start();
             Close();
-        }
-        else
-            Cleanup(path);
-    }
-    static void Cleanup(string path)
-    {
-        try
-        {
-            if (path != null)
-                File.Delete(path);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
     }
     protected override void Dispose(bool disposing)
     {

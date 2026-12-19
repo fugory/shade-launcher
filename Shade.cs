@@ -1,4 +1,4 @@
-﻿using W = System.Windows;
+﻿﻿using W = System.Windows;
 using C = System.Windows.Controls;
 using M = System.Windows.Media;
 using I = System.Windows.Input;
@@ -1455,6 +1455,7 @@ class Shade : Form
             var entries = Task.Run(() => Index()).GetAwaiter().GetResult();
             var results = new List<string> { "Count " + entries.Count,
                                              "Privacy " + (Snip.CheckPrivacy() && Editor.CheckPrivacy()),
+                                             "DragCleanup " + DragFiles.Check(),
                                              "Crop " + Snip.Check(),
                                              "Game " + (GameName("Overwatch") &&
                                                         GameName("DeltaForceClient-Win64-Shipping") &&
@@ -1528,15 +1529,19 @@ class Shade : Form
         {
             if (!first)
                 return;
-            using (var shade = new Shade())
+            using (var files = DragFiles.Current)
             {
-                if (args.Contains("--login"))
-                    File.WriteAllText(Path.Combine(data, "login.txt"), DateTime.Now.ToString("s") + (" read" +
-                                                                                                     "y"));
-                W.Threading.Dispatcher.Run();
-                shade.StopWheel();
-                shade.windows.Dispose();
-                shade.tray.Dispose();
+                files.Recover();
+                using (var shade = new Shade())
+                {
+                    if (args.Contains("--login"))
+                        File.WriteAllText(Path.Combine(data, "login.txt"),
+                                          DateTime.Now.ToString("s") + (" read" + "y"));
+                    W.Threading.Dispatcher.Run();
+                    shade.StopWheel();
+                    shade.windows.Dispose();
+                    shade.tray.Dispose();
+                }
             }
         }
     }

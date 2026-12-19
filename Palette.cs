@@ -61,7 +61,7 @@ sealed class Palette : Form
                 return;
             hot = n;
             Cursor = n < 0 ? Cursors.Default : Cursors.Hand;
-            tips.SetToolTip(this, n == -2 ? "隐私截图 · 不自动复制 · Ctrl + C 复制当前图片"
+            tips.SetToolTip(this, n == -2 ? "隐私截图 · 不自动复制 · Ctrl 拖出会生成临时 PNG"
                                   : n < 0 ? ""
                                           : names[n] + (n < 6    ? "  ·  双击连续使用"
                                                         : n == 7 ? "  Ctrl + Z"
