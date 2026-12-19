@@ -1,5 +1,23 @@
 # Shade 更新日志
 
+## [20.0.0](https://github.com/fugory/shade-launcher/releases/tag/v20.0.0) · 2026-12-19
+
+**全屏使用微信时，现在可以按 Alt + 空格搜索，按 Ctrl + Alt + 空格截图，或按 Ctrl + Alt + Shift + 空格进行隐私截图。**
+
+### 游戏防误触
+
+- 修复全屏微信、浏览器、视频播放和幻灯片放映可能被误判为游戏的问题。窗口大小和 Windows 通知状态不再触发保护。
+- 已识别的游戏在全屏和窗口模式下都会触发保护。内置游戏名单和自定义进程名单继续生效。
+- 安装在 Steam 等游戏目录的普通工具不再仅因路径被拦截。对名单外的进程，只有名称以 `-Win64-Shipping` 结尾且位于常见游戏目录时才会触发保护。
+
+如果某款游戏未被识别，右击 Shade 托盘图标，选择「编辑游戏进程名单」，每行填写一个进程名，例如 `Game.exe`。保存后选择「刷新索引和设置」。
+
+### 安装与升级
+
+下载 **Shade-Windows.zip**，完整解压后双击 **Shade.exe**。程序默认在托盘运行，需要 Windows 10 / 11 x64 和 .NET Framework 4.8，程序未签名。
+
+升级前保存悬浮图片并从托盘退出旧版。更换目录后重新勾选登录启动。[反馈问题或建议](https://github.com/fugory/shade-launcher/issues/new/choose)
+
 ## [19.0.0](https://github.com/fugory/shade-launcher/releases/tag/v19.0.0) · 2026-12-19
 
 **隐私截图恢复了文件拖放。** 按 **Ctrl + Alt + Shift + 空格** 截图，打码并检查画面后，按住 **Ctrl** 把图片拖到支持文件拖放的输入框。截图、标注和撤销仍不会自动复制。

@@ -90,21 +90,13 @@ class Shade : Form
     [DllImport("user32")]
     static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32")]
-    static extern bool GetWindowRect(IntPtr h, out RECT r);
-    [DllImport("user32")]
     static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
     [DllImport("user32")]
     static extern bool SetProcessDPIAware();
-    [DllImport("shell32")]
-    static extern int SHQueryUserNotificationState(out int s);
     [DllImport("gdi32")]
     static extern IntPtr CreateRoundRectRgn(int x, int y, int r, int b, int w, int h);
     [DllImport("gdi32")]
     static extern bool DeleteObject(IntPtr h);
-    struct RECT
-    {
-        public int l, t, r, b;
-    }
     static string data = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShadeLauncher");
     static string custom = Path.Combine(data, "apps.tsv"), games = Path.Combine(data, "games.txt");
@@ -224,13 +216,32 @@ class Shade : Form
     int pos, offset;
     bool busy, paused, capturing, primary, secondary, privateKey;
     string[] excluded = {};
-    static bool GameName(string name)
+    static bool GameProcess(string name, string[] customGames, Func<string> path)
     {
+        if (customGames.Contains(name, StringComparer.OrdinalIgnoreCase))
+            return true;
+        if (Regex.IsMatch(name,
+                          @"^(overwatch|deltaforce(client)?(-win64-shipping)?|cs2|dota2|hoi4|valorant-" +
+                          @"win64-shipping|league of legends|tslgame|minecraft\.windows)$",
+                          RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            return true;
+        // A launcher directory alone can also contain desktop utilities.
+        if (!name.EndsWith("-Win64-Shipping", StringComparison.OrdinalIgnoreCase))
+            return false;
         return Regex.IsMatch(
-            name,
-            @"^(overwatch|deltaforce(client)?(-win64-shipping)?|cs2|dota2|hoi4|valorant-win64-shipping|" +
-            @"league of legends|tslgame|minecraft.windows|.+-win64-shipping)$",
-            RegexOptions.IgnoreCase);
+            path(),
+            @"(?i)\\(steamapps\\common|游戏(?!\\游戏优化\\)|WeGameApps|Riot Games|Epic Games|XboxGames)\\");
+    }
+    static bool CheckGameProtection()
+    {
+        var list = new[] { "customgame" };
+        Func<string> steam = () => @"C:\Steam\steamapps\common\Demo\Demo.exe";
+        return new[] { "Weixin", "WeChat", "msedge", "chrome", "POWERPNT", "vlc", "notepad", "Wallpaper32" }
+                   .All(n => !GameProcess(n, list, steam)) &&
+               new[] { "Overwatch", "DeltaForceClient-Win64-Shipping", "CS2", "CustomGame" }.All(
+                   n => GameProcess(n, list, () => "")) &&
+               GameProcess("Demo-Win64-Shipping", list, steam) &&
+               !GameProcess("Demo-Win64-Shipping", list, () => @"C:\Tools\Demo.exe");
     }
     bool Protected()
     {
@@ -239,41 +250,26 @@ class Shade : Form
         IntPtr w = GetForegroundWindow();
         if (w == IntPtr.Zero || w == Handle)
             return false;
-        int s;
-        SHQueryUserNotificationState(out s);
-        if (s == 3)
-            return true;
         int pid;
         GetWindowThreadProcessId(w, out pid);
         try
         {
-            using (var p = Process.GetProcessById(pid))
-            {
-                string n = p.ProcessName.ToLowerInvariant();
-                if (n == "explorer" || n == "shellexperiencehost" || n == "startmenuexperiencehost")
-                    return false;
-                if (s == 2)
-                    return true;
-                if (excluded.Contains(n) || GameName(n))
-                    return true;
-                try
-                {
-                    if (Regex.IsMatch(p.MainModule.FileName,
-                                      @"(?i)\\(steamapps\\common|游戏(?!\\游戏优化\\)|WeGameApps|Riot " +
-                                      @"Games|Epic Games|XboxGames)\\"))
-                        return true;
-                }
-                catch
-                {
-                }
-            }
+            using (var p = Process.GetProcessById(pid)) return GameProcess(p.ProcessName, excluded,
+                                                                           () => p.MainModule.FileName);
         }
-        catch
+        catch (ArgumentException)
         {
         }
-        RECT r;
-        var b = Screen.FromHandle(w).Bounds;
-        return GetWindowRect(w, out r) && r.l <= b.Left && r.t <= b.Top && r.r >= b.Right && r.b >= b.Bottom;
+        catch (InvalidOperationException)
+        {
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+        }
+        catch (NotSupportedException)
+        {
+        }
+        return false;
     }
     W.Window panel;
     C.TextBox box;
@@ -1457,9 +1453,7 @@ class Shade : Form
                                              "Privacy " + (Snip.CheckPrivacy() && Editor.CheckPrivacy()),
                                              "DragCleanup " + DragFiles.Check(),
                                              "Crop " + Snip.Check(),
-                                             "Game " + (GameName("Overwatch") &&
-                                                        GameName("DeltaForceClient-Win64-Shipping") &&
-                                                        !GameName("notepad")),
+                                             "Game " + CheckGameProtection(),
                                              Editor.Test(data) };
             using (var reopened = ReadPhoto(Path.Combine(data, "editor-output.png")))
                 results.Add("Reopen " + (reopened.Width == 620));
