@@ -21,6 +21,10 @@ Windows 10 / 11 x64 · .NET Framework 4.8 · 本地搜索，无需账号
 
 ## 搜索与排序
 
+**自动发现新应用**　开始菜单或桌面快捷方式变化后，Shade 会在后台刷新索引，并每 30 分钟定期刷新。输入至少两个字符仍没有完整或前缀匹配时，停顿半秒会触发补查，间隔至少 30 秒。
+
+**连续启动**　启动应用后 15 秒内再次搜索，若刚打开的程序或可识别的启动窗口打断输入，Shade 每次呼出最多尝试恢复焦点两次。若 Windows 拒绝恢复，可在失焦后 15 秒内按 Alt + 空格继续输入。部分独立启动窗口可能无法识别。
+
 | 操作 | 用法 |
 | --- | --- |
 | 切回应用 | 面板在前台时，在任意位置滚动或用方向键选择，再按空格或 Enter 优先恢复最近使用的匹配窗口，找不到时启动应用 |
@@ -63,13 +67,14 @@ Shade 在本机搜索，不包含遥测或云端 AI。配置、应用使用计�
 
 ## 构建与检查
 
-在 Windows 上使用 PowerShell 7 和 .NET Framework 自带的 C# 编译器。运行以下命令后，在配置目录检查 test.txt、layout.txt 和 focus-test.txt。测试包含本机应用匹配结果和预览图，请勿直接上传配置目录。
+在 Windows 上使用 PowerShell 7 和 .NET Framework 自带的 C# 编译器。运行以下命令后，在配置目录检查 test.txt、layout.txt、focus-test.txt 和 updates-test.txt。测试包含本机应用匹配结果和预览图，请勿直接上传配置目录。
 
 ```powershell
 ./build.ps1
 Start-Process .\Shade.exe --test -Wait
 Start-Process .\Shade.exe --preview -Wait
 Start-Process .\Shade.exe --focus-test -Wait
+Start-Process .\Shade.exe --updates-test -Wait
 ```
 
 拼音表来自 [pypinyin 0.55.0](https://github.com/mozillazg/python-pinyin)，使用 U+4E00 到 U+9FFF 的单字默认读音，见[第三方许可](pypinyin-license.txt)。多音字可以通过别名纠正。

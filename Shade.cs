@@ -1,4 +1,4 @@
-﻿﻿using W = System.Windows;
+﻿using W = System.Windows;
 using C = System.Windows.Controls;
 using M = System.Windows.Media;
 using I = System.Windows.Input;
@@ -79,7 +79,7 @@ class Entry
         return -1;
     }
 }
-class Shade : Form
+partial class Shade : Form
 {
     [DllImport("user32")]
     static extern bool RegisterHotKey(IntPtr h, int id, int mod, int key);
@@ -139,10 +139,7 @@ class Shade : Form
                 catch
                 {
                 }
-        foreach (var f in new[] { Environment.SpecialFolder.DesktopDirectory,
-                                  Environment.SpecialFolder.CommonDesktopDirectory,
-                                  Environment.SpecialFolder.Programs,
-                                  Environment.SpecialFolder.CommonPrograms })
+        foreach (var f in roots)
             Scan(Environment.GetFolderPath(f), 7, true, list);
         foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
             foreach (string prefix in new[] {
@@ -482,6 +479,9 @@ class Shade : Form
     }
     IntPtr OnMouse(int code, IntPtr message, IntPtr info)
     {
+        if (code == 0 && (message == (IntPtr)0x201 || message == (IntPtr)0x204 || message == (IntPtr)0x207))
+            manualLeave =
+                WindowFromPoint(new Point(Marshal.ReadInt32(info), Marshal.ReadInt32(info, 4))) != hwnd;
         if (code == 0 && message == (IntPtr)0x20A && GetForegroundWindow() == hwnd && !waitingForDrop)
         {
             int delta = Marshal.ReadInt16(info, 10); // MSLLHOOKSTRUCT.mouseData high word
@@ -526,7 +526,10 @@ class Shade : Form
             return IntPtr.Zero;
         }
         if (msg == 0x100 || msg == 0x104)
+        {
+            manualLeave = wp.ToInt32() == 9 || wp.ToInt32() == 91 || wp.ToInt32() == 92;
             FocusQuery();
+        }
         // An early letter can be translated as WM_SYSCHAR while Alt is still held.
         if (msg == 0x106 && unchecked((uint)(Environment.TickCount - openedAt)) < 500 &&
             box.IsKeyboardFocused)
@@ -551,6 +554,18 @@ class Shade : Form
         }
         if (Protected())
             return;
+        manualLeave = false;
+        recoveries = 0;
+        bool returning = resume && Fresh(Environment.TickCount, lostAt);
+        resume = false;
+        if (returning)
+        {
+            explicitSelection = restoreSelection;
+            Place();
+            Frost();
+            ShowQuery();
+            return;
+        }
         windows.Refresh();
         view = 0;
         waitingForDrop = false;
@@ -571,8 +586,15 @@ class Shade : Form
         rows = (C.StackPanel)panel.FindName("Rows");
         hwnd = new W.Interop.WindowInteropHelper(panel).EnsureHandle();
         W.Interop.HwndSource.FromHwnd(hwnd).AddHook(PanelMessage);
+        regain.Tick += (s, e) => TryRegain();
         panel.Activated += (s, e) =>
         {
+            if (regain.Enabled)
+            {
+                regain.Stop();
+                explicitSelection = restoreSelection;
+            }
+            manualLeave = false;
             StartWheel();
             FocusQuery();
         };
@@ -602,16 +624,13 @@ class Shade : Form
         {
             if (!panel.IsVisible)
             {
+                regain.Stop();
+                miss.Stop();
                 StopWheel();
                 surface.Background = plain;
             }
         };
-        panel.Deactivated += (s, e) =>
-        {
-            StopWheel();
-            if (!waitingForDrop && GetForegroundWindow() != hwnd)
-                panel.Hide();
-        };
+        panel.Deactivated += (s, e) => LostPanel();
         panel.Closing += (s, e) =>
         {
             e.Cancel = true;
@@ -704,6 +723,7 @@ class Shade : Form
             view = 0;
             emptyDeleteAt = null;
             Search();
+            QueryChanged();
         };
         panel.PreviewDragOver += (s, e) =>
         {
@@ -915,35 +935,6 @@ class Shade : Form
     {
         tray.ShowBalloonTip(3500, "Shade", msg, ToolTipIcon.Info);
     }
-    void RefreshIndex()
-    {
-        if (busy)
-            return;
-        busy = true;
-        Task.Run(() => Index())
-            .ContinueWith(t =>
-                          {
-                              if (IsDisposed)
-                                  return;
-                              BeginInvoke(new Action(
-                                  () =>
-                                  {
-                                      busy = false;
-                                      if (t.IsFaulted)
-                                      {
-                                          Tip(t.Exception.GetBaseException().Message);
-                                          return;
-                                      }
-
-                                      all = t.Result;
-                                      excluded = File.ReadAllLines(games)
-                                                     .Select(x => Regex.Replace(x.Trim().ToLowerInvariant(),
-                                                                                @"\.exe$", ""))
-                                                     .ToArray();
-                                      Search();
-                                  }));
-                          });
-    }
     readonly Usage usage = new Usage(Path.Combine(data, "usage.tsv"));
     readonly WindowList windows = new WindowList();
     int view;
@@ -1050,6 +1041,8 @@ class Shade : Form
                 info.Verb = "runas";
             using (var launched = Process.Start(info))
             {
+                if (!admin && !reveal)
+                    Remember(chosen, launched);
             }
             usage.Record(chosen);
         }
@@ -1245,6 +1238,7 @@ class Shade : Form
         BindKeys();
         Search();
         PreparePanel();
+        StartUpdates();
         RefreshIndex();
         HandleCreated += (s, e) => Rebind();
         retry.Tick += (s, e) =>
@@ -1482,14 +1476,28 @@ class Shade : Form
             history.Clear();
             results.Add("Reset " + (new FileInfo(historyFile).Length == 0));
             var testUsage = new Usage(null);
-            foreach (var q in new[] { "edge", "chat", "chatgpt", "gpt", "wor", "word", "workbuddy", "dsh",
-                                      "wx", "微信", "weixin", "powershell", "ps", "jsb", "jsq", "rwglq",
-                                      "cmd", "wj", "zzzzxxxxxxx" })
+            foreach (var q in new[] { "muse",   "tailscale",  "edge",       "chat", "chatgpt", "gpt",
+                                      "wor",    "word",       "workbuddy",  "dsh",  "wx",      "微信",
+                                      "weixin", "powershell", "ps",         "jsb",  "jsq",     "rwglq",
+                                      "cmd",    "wj",         "zzzzxxxxxxx" })
             {
                 var match = testUsage.Results(entries, q).FirstOrDefault();
                 results.Add(q + " " + (match == null ? "-" : match.name));
             }
             File.WriteAllLines(Path.Combine(data, "test.txt"), results);
+            return;
+        }
+        if (args.Contains("--updates-test"))
+        {
+            try
+            {
+                using (var test = new Shade(true)) test.CheckUpdates();
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(Path.Combine(data, "updates-test.txt"), ex.ToString());
+                Environment.ExitCode = 1;
+            }
             return;
         }
         if (args.Contains("--focus-test"))
@@ -1530,8 +1538,9 @@ class Shade : Form
                 {
                     if (args.Contains("--login"))
                         File.WriteAllText(Path.Combine(data, "login.txt"),
-                                          DateTime.Now.ToString("s") + (" read" + "y"));
+                                          DateTime.Now.ToString("s") + " ready");
                     W.Threading.Dispatcher.Run();
+                    shade.StopUpdates();
                     shade.StopWheel();
                     shade.windows.Dispose();
                     shade.tray.Dispose();
