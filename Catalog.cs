@@ -159,7 +159,28 @@ sealed class Usage
         else
             File.Move(temp, file);
     }
-    public List<Entry> Results(IEnumerable<Entry> apps, string q)
+    // Keep a visible choice when it still qualifies in this match tier,
+    // even if a background update pushed it just past the display limit.
+    static List<Entry> Top(IEnumerable<Entry> ordered, int limit, Entry keep)
+    {
+        var result = new List<Entry>(limit);
+        foreach (var app in ordered)
+        {
+            if (result.Count < limit)
+                result.Add(app);
+            else if (app.SameTarget(keep))
+            {
+                result[limit - 1] = app;
+                break;
+            }
+            if (app.SameTarget(keep))
+                keep = null;
+            if (result.Count == limit && keep == null)
+                break;
+        }
+        return result;
+    }
+    public List<Entry> Results(IEnumerable<Entry> apps, string q, Entry keep = null)
     {
         if (q.Length == 0)
             return new List<Entry>();
@@ -176,7 +197,7 @@ sealed class Usage
                          .ThenByDescending(x => x.score)
                          .ThenBy(x => x.app.name.Length)
                          .ToList();
-        var result = ranked.Where(x => x.score >= 500).Select(x => x.app).Take(6).ToList();
+        var result = Top(ranked.Where(x => x.score >= 500).Select(x => x.app), 6, keep);
         if (result.Count == 0 && q.Length >= 3 && q.Length <= 64 && q.All(c => c >= 'a' && c <= 'z'))
         {
             var corrections = new List<Tuple<Entry, int, int>>();
@@ -190,19 +211,15 @@ sealed class Usage
                 corrections.Add(Tuple.Create(app, score, n));
             }
             if (corrections.Count > 0)
-                return corrections.OrderByDescending(x => x.Item2)
+                return Top(corrections.OrderByDescending(x => x.Item2)
                     .ThenByDescending(x => x.Item3)
                     .ThenByDescending(x => x.Item1.rank)
                     .ThenBy(x => x.Item1.name.Length)
-                    .Take(3)
-                    .Select(x => x.Item1)
-                    .ToList();
+                    .Select(x => x.Item1), 3, keep);
         }
         if (result.Count == 0 && q.Length >= 3)
-            result = ranked.Where(x => x.app.initials.StartsWith(q.Substring(0, 1)))
-                         .Select(x => x.app)
-                         .Take(3)
-                         .ToList();
+            result = Top(ranked.Where(x => x.app.initials.StartsWith(q.Substring(0, 1)))
+                         .Select(x => x.app), 3, keep);
         return result;
     }
 }

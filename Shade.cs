@@ -59,6 +59,11 @@ class Entry
                          .Distinct()
                          .ToArray();
     }
+    public bool SameTarget(Entry other)
+    {
+        return other != null && string.Equals(path, other.path, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(target, other.target, StringComparison.OrdinalIgnoreCase);
+    }
     public int Score(string q)
     {
         if (q.Length == 0)
@@ -288,18 +293,57 @@ partial class Shade : Form
         return new Point(Math.Max(b.Left, Math.Min(pt.X, b.Right - width)),
                          Math.Max(b.Top, Math.Min(pt.Y, b.Bottom - height)));
     }
+    // Transparent room around the glass body for the two shadow layers.
+    // Keep in sync with the Surface margin in Panel.xaml.
+    const double ShadowPadLeft = 24, ShadowPadTop = 24, ShadowPadRight = 24, ShadowPadBottom = 30;
+    // Keep these two in sync with Header Height and the nominal body height
+    // used for centring in Panel.xaml.
+    const double HeaderHeight = 84, NominalBodyHeight = 220;
+    // Collapsed search bar uses a full capsule; expanded results use a smaller
+    // rounded panel. Both the SDF and the hit test read this field.
+    double cornerRadiusDip = 20;
+    bool lightAppearance, themeKnown;
+    internal bool LightTheme { get { return lightAppearance; } }
+    static int tintR = 255, tintG = 255, tintB = 255;
+    bool shapeAnimating, shapeCollapsing, themeRenderPending;
+    readonly Stopwatch shapeClock = new Stopwatch();
+    double shapeFromRadius, shapeToRadius, shapeFromHeight, shapeToHeight;
+    const double ShapeAnimMs = 300;
+    bool resultsExpanded;
+    double backdropCompensation = 1.0;
+    Point BodyOriginPx()
+    {
+        return new Point((int)Math.Round((double)(panel.Left * dpi + ShadowPadLeft * dpi)),
+                         (int)Math.Round((double)(panel.Top * dpi + ShadowPadTop * dpi)));
+    }
+    int BodyWidthPx()
+    {
+        return (int)Math.Round(panel.ActualWidth * dpi - (ShadowPadLeft + ShadowPadRight) * dpi);
+    }
+    int BodyHeightPx()
+    {
+        return (int)Math.Round(panel.ActualHeight * dpi - (ShadowPadTop + ShadowPadBottom) * dpi);
+    }
+    partial void ConstrainProbePosition(ref Point body);
     void Place()
     {
         Point p = Cursor.Position;
         var b = Screen.FromPoint(p).WorkingArea;
+        double padWidth = (ShadowPadLeft + ShadowPadRight) * dpi;
+        double padHeight = (ShadowPadTop + ShadowPadBottom) * dpi;
         scale = Math.Min(new[] { 0.92, 1.08, 1.25 }[sizeMode],
-                         Math.Min((b.Width - 24) / surface.Width, (b.Height - 20) / 214.0));
+                         Math.Min((b.Width - padWidth - 8) / surface.Width,
+                                  (b.Height - padHeight - 8) / NominalBodyHeight));
+        if (scale < 0.2)
+            scale = 0.2;
         surface.LayoutTransform = new M.ScaleTransform(scale / dpi, scale / dpi);
-        int width = (int)Math.Ceiling(surface.Width * scale), height = (int)Math.Ceiling(214 * scale);
+        int width = (int)Math.Ceiling(surface.Width * scale),
+            height = (int)Math.Ceiling(NominalBodyHeight * scale);
         p = new Point(b.Left + (b.Width - width) / 2, b.Top + (b.Height - height) / 3);
         p = Clamp(p, b, width, height);
-        panel.Left = p.X / dpi;
-        panel.Top = p.Y / dpi;
+        ConstrainProbePosition(ref p);
+        panel.Left = (p.X - ShadowPadLeft * dpi) / dpi;
+        panel.Top = (p.Y - ShadowPadTop * dpi) / dpi;
     }
     [DllImport("winmm.dll")]
     static extern uint timeBeginPeriod(uint milliseconds);
@@ -309,12 +353,13 @@ partial class Shade : Form
     Point dragOffset, latestPointer;
     void BeginPanelDrag(Point pointer)
     {
-        var origin = panel.PointToScreen(new W.Point(0, 0));
-        dragOffset = new Point(pointer.X - (int)Math.Round(origin.X), pointer.Y - (int)Math.Round(origin.Y));
+        var origin = BodyOriginPx();
+        dragOffset = new Point(pointer.X - origin.X, pointer.Y - origin.Y);
         latestPointer = pointer;
         if (!panel.CaptureMouse())
             return;
         panelDragging = true;
+        SetClickThrough(false);
         dragClockActive = timeBeginPeriod(1) == 0;
         M.CompositionTarget.Rendering += RenderPanelDrag;
     }
@@ -334,10 +379,10 @@ partial class Shade : Form
     void MoveToPointer()
     {
         var target = new Point(latestPointer.X - dragOffset.X, latestPointer.Y - dragOffset.Y);
-        target =
-            Clamp(target, Screen.FromPoint(latestPointer).WorkingArea,
-                  (int)Math.Ceiling(panel.ActualWidth * dpi), (int)Math.Ceiling(panel.ActualHeight * dpi));
-        double left = target.X / dpi, top = target.Y / dpi;
+        target = Clamp(target, Screen.FromPoint(latestPointer).WorkingArea,
+                       Math.Max(1, BodyWidthPx()), Math.Max(1, BodyHeightPx()));
+        double left = (target.X - ShadowPadLeft * dpi) / dpi;
+        double top = (target.Y - ShadowPadTop * dpi) / dpi;
         if (panel.Left != left)
             panel.Left = left;
         if (panel.Top != top)
@@ -356,6 +401,48 @@ partial class Shade : Form
         M.CompositionTarget.Rendering -= RenderPanelDrag;
         if (panel.IsMouseCaptured)
             panel.ReleaseMouseCapture();
+        UpdateClickThrough();
+    }
+    void SetClickThrough(bool through)
+    {
+        if (hwnd == IntPtr.Zero)
+            return;
+        int style = GetWindowLong(hwnd, -20);
+        int next = through ? style | WS_EX_TRANSPARENT : style & ~WS_EX_TRANSPARENT;
+        if (next != style)
+            SetWindowLong(hwnd, -20, next);
+    }
+    bool CursorInsideBody()
+    {
+        var p = Cursor.Position;
+        int bw = BodyWidthPx(), bh = BodyHeightPx();
+        double rs = reveal.ScaleX, ry = reveal.ScaleY;
+        double left = panel.Left * dpi + ShadowPadLeft * dpi + (bw - bw * rs) / 2;
+        double top = panel.Top * dpi + ShadowPadTop * dpi + (bh - bh * ry) / 2;
+        return InRoundedRect(p.X, p.Y, left, top, bw * rs, bh * ry, cornerRadiusDip * scale * rs);
+    }
+    void UpdateClickThrough()
+    {
+        if (!clickThroughEnabled)
+        {
+            SetClickThrough(false);
+            return;
+        }
+        if (!panelWanted || !panel.IsVisible)
+        {
+            SetClickThrough(false);
+            return;
+        }
+        // A layered window still intercepts pixels whose alpha is nonzero,
+        // which includes the soft shadow in the transparent margin. Make the
+        // whole window transparent to the mouse only while the pointer is
+        // outside the visible glass body; the body itself stays clickable.
+        if (panelDragging)
+        {
+            SetClickThrough(false);
+            return;
+        }
+        SetClickThrough(!CursorInsideBody());
     }
     void Drag(object sender, I.MouseButtonEventArgs e)
     {
@@ -390,7 +477,7 @@ partial class Shade : Form
     }
     void Edit(Bitmap b, Point? origin = null, bool privacy = false)
     {
-        panel.Hide();
+        HidePanel();
         var editor = new Editor(b, origin, privacy);
         editor.Show();
         editor.Activate();
@@ -428,11 +515,23 @@ partial class Shade : Form
         return false;
     }
     int showId, openedAt;
+    // Logical visibility is separate from Window.IsVisible. A hide first
+    // renders one fully transparent frame so the layered window does not keep
+    // the previous panel as its cached surface; only then is the HWND hidden.
+    bool panelWanted, hidePending;
+    bool clickThroughEnabled = true;
+    readonly W.Threading.DispatcherTimer hideTimer = new W.Threading.DispatcherTimer();
+    readonly W.Threading.DispatcherTimer clickTimer = new W.Threading.DispatcherTimer();
+    const int WS_EX_TRANSPARENT = 0x20;
+    [DllImport("user32")]
+    static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("user32")]
+    static extern int SetWindowLong(IntPtr h, int index, int value);
     [DllImport("user32")]
     static extern IntPtr SetFocus(IntPtr window);
     void FocusQuery()
     {
-        if (!panel.IsVisible || (!panel.IsActive && GetForegroundWindow() != hwnd))
+        if (!panelWanted || !panel.IsVisible || (!panel.IsActive && GetForegroundWindow() != hwnd))
             return;
         if (!box.IsKeyboardFocused)
         {
@@ -473,7 +572,8 @@ partial class Shade : Form
     MouseProc wheelProc;
     IntPtr wheelHook;
     int wheelSession;
-    bool explicitSelection;
+    bool explicitSelection, needsReselect;
+    string resultQuery;
     void StartWheel()
     {
         if (wheelHook != IntPtr.Zero)
@@ -490,10 +590,12 @@ partial class Shade : Form
     }
     IntPtr OnMouse(int code, IntPtr message, IntPtr info)
     {
+        if (code == 0)
+            UpdateClickThrough();
         if (code == 0 && (message == (IntPtr)0x201 || message == (IntPtr)0x204 || message == (IntPtr)0x207))
             manualLeave =
                 WindowFromPoint(new Point(Marshal.ReadInt32(info), Marshal.ReadInt32(info, 4))) != hwnd;
-        if (code == 0 && message == (IntPtr)0x20A && GetForegroundWindow() == hwnd && !waitingForDrop)
+        if (code == 0 && message == (IntPtr)0x20A && !composing && GetForegroundWindow() == hwnd && !waitingForDrop)
         {
             int delta = Marshal.ReadInt16(info, 10); // MSLLHOOKSTRUCT.mouseData high word
             if (delta != 0 &&
@@ -504,11 +606,19 @@ partial class Shade : Form
     }
     bool SpaceOpens()
     {
-        return explicitSelection && hits.Count > 0 && pos >= 0 && pos < hits.Count && !waitingForDrop;
+        return !needsReselect && explicitSelection && hits.Count > 0 && pos >= 0 && pos < hits.Count && !waitingForDrop;
     }
-    void ShowQuery()
+    void ShowQuery(int hotkey = 0)
     {
+        BeginQueryInput(hotkey);
         emptyDeleteAt = null;
+        if (hidePending)
+        {
+            hideTimer.Stop();
+            hidePending = false;
+            panel.Opacity = 1;
+        }
+        panelWanted = true;
         int id = ++showId;
         IntPtr previousForeground = GetForegroundWindow();
         openedAt = Environment.TickCount;
@@ -523,7 +633,7 @@ partial class Shade : Form
         panel.Dispatcher.BeginInvoke(W.Threading.DispatcherPriority.Input,
                                      new Action(() =>
                                                 {
-                                                    if (showId != id || !panel.IsVisible || Leaving())
+                                                    if (showId != id || !panelWanted || regain.Enabled || Leaving())
                                                         return;
                                                     // Retry once if Windows still reports the same foreground
                                                     // window as at hotkey entry.
@@ -534,10 +644,54 @@ partial class Shade : Form
                                                     FocusQuery();
                                                 }));
     }
+    bool toggleAltPending;
     IntPtr PanelMessage(IntPtr h, int msg, IntPtr wp, IntPtr lp, ref bool handled)
     {
-        if (!panel.IsVisible || !panel.IsActive)
+        // RegisterHotKey takes Space out of the normal key stream. Windows
+        // can then interpret Alt-up as a standalone menu activation. The
+        // layered HWND still receives it during the transparent hide frame.
+        if (toggleAltPending)
+        {
+            if (msg == 0x112 && (wp.ToInt64() & 0xfff0) == 0xf100 && lp == IntPtr.Zero)
+            {
+                toggleAltPending = false;
+                handled = true;
+                return IntPtr.Zero;
+            }
+            // A new shortcut (including F10) must keep its own menu semantics.
+            if ((msg == 0x100 || msg == 0x104) && wp.ToInt32() != 32)
+                toggleAltPending = false;
+        }
+        if (msg == 0x84) // WM_NCHITTEST
+        {
+            if (!panelWanted || !panel.IsVisible)
+                return IntPtr.Zero;
+            long value = lp.ToInt64();
+            int sx = unchecked((short)(value & 0xFFFF));
+            int sy = unchecked((short)((value >> 16) & 0xFFFF));
+            int bw = BodyWidthPx(), bh = BodyHeightPx();
+            double rs = reveal.ScaleX, ry = reveal.ScaleY;
+            double left = panel.Left * dpi + ShadowPadLeft * dpi + (bw - bw * rs) / 2;
+            double top = panel.Top * dpi + ShadowPadTop * dpi + (bh - bh * ry) / 2;
+            double radius = cornerRadiusDip * scale * rs;
+            // The shadow lives in the transparent margin, but its pixels are
+            // not alpha-zero, so the layered window would otherwise keep the
+            // mouse there. Outside the rounded glass body the hit test is
+            // explicitly handed to the window underneath.
+            if (!InRoundedRect(sx, sy, left, top, bw * rs, bh * ry, radius))
+            {
+                handled = true;
+                return (IntPtr)(-1); // HTTRANSPARENT
+            }
+        }
+        if (!panelWanted || !panel.IsVisible)
             return IntPtr.Zero;
+        // A rapid reopen can reuse the still-visible HWND. The keydown may
+        // predate activation, leaving only the translated character to us.
+        bool character = msg == 0x102 || msg == 0x106;
+        if (!panel.IsActive && !(character && GetForegroundWindow() == hwnd))
+            return IntPtr.Zero;
+        TrackComposition(msg);
         if (msg == WheelMessage)
         {
             handled = true;
@@ -547,40 +701,71 @@ partial class Shade : Form
         }
         if (msg == 0x100 || msg == 0x104)
         {
-            manualLeave = wp.ToInt32() == 9 || wp.ToInt32() == 91 || wp.ToInt32() == 92;
+            int vk = wp.ToInt32();
+            // A held key may start repeating before WPF receives its first
+            // keydown on this HWND. Bit 30 reflects the prior physical state.
+            bool repeat = (lp.ToInt64() & 0x40000000L) != 0;
+            if (!composing && repeat && (vk == 13 || (vk == 32 && (wakeSpace || SpaceOpens()))))
+            {
+                handled = true;
+                return IntPtr.Zero;
+            }
+            manualLeave = (vk == 9 && msg == 0x104) || vk == 91 || vk == 92;
             FocusQuery();
         }
-        // An early letter can be translated as WM_SYSCHAR while Alt is still held.
-        if (msg == 0x106 && unchecked((uint)(Environment.TickCount - openedAt)) < 500 &&
-            box.IsKeyboardFocused)
+        if (character && !composing && !regain.Enabled && !manualLeave &&
+            ((wakeModifiers & I.ModifierKeys.Alt) != 0 ||
+             unchecked((uint)(Environment.TickCount - openedAt)) < 500))
         {
             char c = (char)wp.ToInt32();
-            if (char.IsLetterOrDigit(c) && !I.Keyboard.IsKeyDown(I.Key.LeftCtrl) &&
-                !I.Keyboard.IsKeyDown(I.Key.RightCtrl))
+            if (char.IsLetterOrDigit(c) && (I.Keyboard.Modifiers & I.ModifierKeys.Control) == 0)
             {
-                box.SelectedText = c.ToString();
-                box.CaretIndex = box.SelectionStart + box.SelectionLength;
-                handled = true;
+                if (!box.IsKeyboardFocused)
+                    FocusQuery();
+                if (msg == 0x106 && box.IsKeyboardFocused)
+                {
+                    // Process a residual Alt letter once through normal WPF
+                    // text input, without the WM_SYSCHAR Alt context bit.
+                    handled = true;
+                    SendMessage(hwnd, 0x102, wp, (IntPtr)(lp.ToInt64() & ~0x20000000L));
+                }
             }
         }
         return IntPtr.Zero;
     }
-    void Toggle()
+    static bool InRoundedRect(double x, double y, double left, double top, double width, double height,
+                              double radius)
     {
-        if (panel.IsVisible)
+        if (x < left || y < top || x >= left + width || y >= top + height)
+            return false;
+        radius = Math.Min(radius, Math.Min(width, height) / 2);
+        double dx = 0, dy = 0;
+        if (x < left + radius)
+            dx = left + radius - x;
+        else if (x > left + width - radius)
+            dx = x - (left + width - radius);
+        if (y < top + radius)
+            dy = top + radius - y;
+        else if (y > top + height - radius)
+            dy = y - (top + height - radius);
+        return dx * dx + dy * dy <= radius * radius;
+    }
+    void Toggle(int hotkey = 0)
+    {
+        toggleAltPending = (hotkey & 1) != 0;
+        if (panelWanted && !regain.Enabled)
         {
-            panel.Hide();
+            HidePanel();
             return;
         }
         if (Protected())
             return;
         manualLeave = false;
         recoveries = 0;
-        bool returning = resume && Fresh(Environment.TickCount, lostAt);
+        bool returning = (resume || regain.Enabled) && Fresh(Environment.TickCount, lostAt);
+        regain.Stop();
         resume = false;
-        if (returning)
-            explicitSelection = restoreSelection;
-        else
+        if (!returning)
         {
             view = 0;
             waitingForDrop = false;
@@ -592,9 +777,106 @@ partial class Shade : Form
         Place();
         Stamp("place");
         PrepareAppearance();
-        ShowQuery();
+        ShowQuery(hotkey);
+        if (returning)
+            RestoreQueryPosition();
         Stamp("focus");
         StartAppearance();
+    }
+    void UpdateRevealOrigin()
+    {
+        if (surface == null || surface.ActualHeight <= 0)
+            return;
+        // Keep the search row still while the candidate area grows: the
+        // reveal pulses around the centre of the 78-DIP header instead of the
+        // centre of the changing surface.
+        surface.RenderTransformOrigin =
+            new W.Point(0.5, Math.Min(0.5, (1.3 + HeaderHeight / 2) / surface.ActualHeight));
+        if (shadowLayer != null && shadowLayer.Width > 0 && shadowLayer.Height > 0 && dpi > 0)
+        {
+            // The shadow image lives at window level so its fringe is not
+            // clipped by Surface. Share the reveal transform and place its
+            // scale centre at the same physical point as Surface's origin.
+            double originY = Math.Min(0.5, (1.3 + HeaderHeight / 2) / surface.ActualHeight);
+            shadowLayer.RenderTransformOrigin =
+                new W.Point((ShadowPadLeft * dpi + surface.Width * scale * .5) / (shadowLayer.Width * dpi),
+                            (ShadowPadTop * dpi + surface.ActualHeight * scale * originY) / (shadowLayer.Height * dpi));
+        }
+    }
+    void HidePanel()
+    {
+        if (!panelWanted && !panel.IsVisible)
+            return;
+        panelWanted = false;
+        showId++;
+        regain.Stop();
+        miss.Stop();
+        StopWheel();
+        clickTimer.Stop();
+        SetClickThrough(false);
+        StopLiveGlass();
+        reveal.BeginAnimation(M.ScaleTransform.ScaleXProperty, null);
+        reveal.BeginAnimation(M.ScaleTransform.ScaleYProperty, null);
+        var edge = panel.FindName("EdgeGlow") as C.Border;
+        if (edge != null)
+        {
+            edge.BeginAnimation(W.UIElement.OpacityProperty, null);
+            edge.Opacity = 0;
+        }
+        if (!panel.IsVisible)
+        {
+            hideTimer.Stop();
+            hidePending = false;
+            panel.Opacity = 1;
+            return;
+        }
+        panel.Opacity = 0;
+        hidePending = true;
+        hideTimer.Stop();
+        hideTimer.Start();
+    }
+    void FinishHide()
+    {
+        hideTimer.Stop();
+        if (!hidePending || panelWanted)
+            return;
+        hidePending = false;
+        if (panel.IsVisible)
+            panel.Hide();
+        panel.Opacity = 1;
+    }
+    void HidePanelAndWait()
+    {
+        HidePanel();
+        if (!panel.IsVisible)
+            return;
+        var loop = new W.Threading.DispatcherFrame();
+        var poll = new W.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(5) };
+        var clock = Stopwatch.StartNew();
+        poll.Tick += (s, e) =>
+        {
+            if (!panel.IsVisible || clock.ElapsedMilliseconds > 300)
+            {
+                poll.Stop();
+                loop.Continue = false;
+            }
+        };
+        poll.Start();
+        try
+        {
+            W.Threading.Dispatcher.PushFrame(loop);
+        }
+        finally
+        {
+            poll.Stop();
+        }
+        if (panel.IsVisible)
+        {
+            hideTimer.Stop();
+            hidePending = false;
+            panel.Opacity = 1;
+            panel.Hide();
+        }
     }
     void InitPanel()
     {
@@ -609,41 +891,59 @@ partial class Shade : Form
         regain.Tick += (s, e) => TryRegain();
         panel.Activated += (s, e) =>
         {
+            if (!panelWanted)
+                return;
             if (regain.Enabled)
-            {
-                regain.Stop();
-                explicitSelection = restoreSelection;
-            }
+                RestoreQueryPosition();
             manualLeave = false;
             StartWheel();
             FocusQuery();
         };
         panel.PreviewKeyUp += (s, e) =>
         {
+            ReleaseWakeKey(e.Key == I.Key.System ? e.SystemKey : e.Key);
             if (e.Key == I.Key.LeftAlt || e.Key == I.Key.RightAlt || e.SystemKey == I.Key.LeftAlt ||
                 e.SystemKey == I.Key.RightAlt)
                 FocusQuery();
         };
         dpi = W.Interop.HwndSource.FromHwnd(hwnd).CompositionTarget.TransformToDevice.M11;
+        hideTimer.Interval = TimeSpan.FromMilliseconds(40);
+        hideTimer.Tick += (s, e) => FinishHide();
+        clickTimer.Interval = TimeSpan.FromMilliseconds(16);
+        clickTimer.Tick += (s, e) => UpdateClickThrough();
         int mode;
         if (File.Exists(sizeFile) && int.TryParse(File.ReadAllText(sizeFile), out mode) && mode >= 0 &&
             mode < 3)
             sizeMode = mode;
         panel.SizeChanged += (s, e) =>
         {
-            if (!panel.IsVisible || panel.Left < SystemInformation.VirtualScreen.Left - 1000)
+            if (!panelWanted || !panel.IsVisible || panel.Left < SystemInformation.VirtualScreen.Left - 1000)
                 return;
-            var point = Clamp(new Point((int)Math.Round(panel.Left * dpi), (int)Math.Round(panel.Top * dpi)),
-                              Screen.FromHandle(hwnd).WorkingArea, (int)Math.Ceiling(e.NewSize.Width * dpi),
-                              (int)Math.Ceiling(e.NewSize.Height * dpi));
-            panel.Left = point.X / dpi;
-            panel.Top = point.Y / dpi;
+            UpdateRevealOrigin();
+            UpdateRimLight();
+            UpdateLensLayoutForCurrentSize();
+            double padWidth = (ShadowPadLeft + ShadowPadRight) * dpi;
+            double padHeight = (ShadowPadTop + ShadowPadBottom) * dpi;
+            var body = new Point((int)Math.Round(panel.Left * dpi + ShadowPadLeft * dpi),
+                                 (int)Math.Round(panel.Top * dpi + ShadowPadTop * dpi));
+            var point = Clamp(body, Screen.FromHandle(hwnd).WorkingArea,
+                              (int)Math.Ceiling(e.NewSize.Width * dpi - padWidth),
+                              (int)Math.Ceiling(e.NewSize.Height * dpi - padHeight));
+            double left = (point.X - ShadowPadLeft * dpi) / dpi;
+            double top = (point.Y - ShadowPadTop * dpi) / dpi;
+            if (Math.Abs(panel.Left - left) > .001)
+                panel.Left = left;
+            if (Math.Abs(panel.Top - top) > .001)
+                panel.Top = top;
         };
         InitLiveGlass();
         panel.IsVisibleChanged += (s, e) =>
         {
+            panelWanted = panel.IsVisible;
             if (!panel.IsVisible)
             {
+                clickTimer.Stop();
+                SetClickThrough(false);
                 regain.Stop();
                 miss.Stop();
                 StopWheel();
@@ -654,7 +954,7 @@ partial class Shade : Form
         panel.Closing += (s, e) =>
         {
             e.Cancel = true;
-            panel.Hide();
+            HidePanel();
         };
         ((C.Grid)panel.FindName("Header")).PreviewMouseLeftButtonDown += Drag;
         panel.PreviewMouseMove += (s, e) =>
@@ -682,88 +982,24 @@ partial class Shade : Form
         ((C.Border)panel.FindName("Escape")).MouseLeftButtonDown += (s, e) =>
         {
             e.Handled = true;
-            panel.Hide();
+            HidePanel();
         };
         panel.PreviewMouseWheel += (s, e) =>
         {
-            if (!panel.IsActive || waitingForDrop)
+            if (!panel.IsActive || waitingForDrop || composing)
                 return;
             Navigate(-Math.Sign(e.Delta));
             e.Handled = true;
         };
-        panel.PreviewKeyDown += (s, e) =>
-        {
-            if (DoubleDelete(e.Key, e.IsRepeat, Environment.TickCount))
-            {
-                e.Handled = true;
-                panel.Hide();
-                return;
-            }
-            if (e.Key == I.Key.D && I.Keyboard.Modifiers == I.ModifierKeys.Control)
-            {
-                waitingForDrop = !waitingForDrop;
-                view = 0;
-                box.Clear();
-                Search();
-                ((C.TextBlock)panel.FindName("Hint")).Text =
-                    waitingForDrop ? "拖入图片编辑   ·   Esc 退出" : "搜索应用";
-                e.Handled = true;
-                return;
-            }
-            if (e.Key == I.Key.V && I.Keyboard.Modifiers == I.ModifierKeys.Control && PasteImage())
-            {
-                e.Handled = true;
-                return;
-            }
-            switch (e.Key)
-            {
-            case I.Key.Space:
-                if (I.Keyboard.Modifiers != I.ModifierKeys.None)
-                    return;
-                if (!SpaceOpens() && box.Text.Length != 0)
-                    return;
-                if (!e.IsRepeat && SpaceOpens())
-                    Launch();
-                break;
-            case I.Key.Escape:
-                panel.Hide();
-                break;
-            case I.Key.Left:
-                if (hits.Count == 0)
-                    return;
-                MoveBy(-1);
-                break;
-            case I.Key.Up:
-                Navigate(-1);
-                break;
-            case I.Key.Right:
-                if (hits.Count == 0)
-                    return;
-                MoveBy(1);
-                break;
-            case I.Key.Down:
-                Navigate(1);
-                break;
-            case I.Key.Enter:
-                Launch((I.Keyboard.Modifiers & I.ModifierKeys.Control) != 0,
-                       (I.Keyboard.Modifiers & I.ModifierKeys.Alt) != 0,
-                       (I.Keyboard.Modifiers & I.ModifierKeys.Shift) != 0);
-                break;
-            case I.Key.System:
-                if (e.SystemKey != I.Key.Enter)
-                    return;
-                Launch(false, true);
-                break;
-            default:
-                return;
-            }
-            e.Handled = true;
-        };
+        InitQueryInput();
         box.TextChanged += (s, e) =>
         {
+            if (box.Text.Length != 0)
+                waitingForDrop = false;
             view = 0;
             emptyDeleteAt = null;
             Search();
+            YieldShapeToCaret();
             QueryChanged();
         };
         panel.PreviewDragOver += (s, e) =>
@@ -819,9 +1055,356 @@ partial class Shade : Form
     }
     static M.Brush Tint(byte a)
     {
-        var b = new M.SolidColorBrush(M.Color.FromArgb(a, 255, 255, 255));
+        var b = new M.SolidColorBrush(M.Color.FromArgb(a, (byte)tintR, (byte)tintG, (byte)tintB));
         b.Freeze();
         return b;
+    }
+    static M.Brush Solid(byte a, byte r, byte g, byte b)
+    {
+        var brush = new M.SolidColorBrush(M.Color.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+    void SetCornerRadius(string name, double radius)
+    {
+        var border = panel.FindName(name) as C.Border;
+        if (border != null)
+            border.CornerRadius = new W.CornerRadius(radius);
+    }
+    double CollapsedRadius()
+    {
+        return 1.3 + HeaderHeight / 2.0;
+    }
+    void ApplyVisualCornerRadius(double radius)
+    {
+        if (panel != null && Math.Abs(radius - cornerRadiusDip) < .001)
+            return;
+        cornerRadiusDip = radius;
+        SetCornerRadius("AmbientGlow", radius);
+        SetCornerRadius("ShadowFar", radius);
+        SetCornerRadius("ShadowNear", radius);
+        SetCornerRadius("Glass", radius);
+        SetCornerRadius("Cover", Math.Max(0, radius - .8));
+        SetCornerRadius("DepthShade", Math.Max(0, radius - .6));
+        SetCornerRadius("EdgeGlow", radius);
+    }
+    void UpdateCornerRadius()
+    {
+        if (panel == null || shapeAnimating)
+            return;
+        double target = CollapsedRadius();
+        if (Math.Abs(target - cornerRadiusDip) < .01)
+            return;
+        ApplyVisualCornerRadius(target);
+    }
+    double CurrentResultsHeight(C.StackPanel results)
+    {
+        if (results == null || results.Visibility != W.Visibility.Visible)
+            return 0;
+        if (!double.IsNaN(results.Height))
+            return results.Height;
+        return double.IsNaN(results.ActualHeight) ? 0 : results.ActualHeight;
+    }
+    void BeginShapeAnimation(double toRadius, double toHeight, bool collapse)
+    {
+        var results = panel.FindName("Results") as C.StackPanel;
+        shapeCollapsing = collapse;
+        shapeFromRadius = cornerRadiusDip;
+        shapeFromHeight = CurrentResultsHeight(results);
+        shapeToRadius = toRadius;
+        shapeToHeight = toHeight;
+        shapeAnimating = true;
+        themeRenderPending = false;
+        if (results != null)
+        {
+            results.Visibility = W.Visibility.Visible;
+            results.Height = shapeFromHeight;
+        }
+        shapeClock.Restart();
+        M.CompositionTarget.Rendering += ShapeFrame;
+    }
+    W.Threading.DispatcherOperation pendingShape;
+    void YieldShapeToCaret()
+    {
+        if (!shapeAnimating || pendingShape != null)
+            return;
+        // WPF schedules the caret adorner after layout. Resizing every render
+        // can starve that work even when CaretIndex is already correct. Let
+        // text settle on every edit, including reversals, without a sleep or
+        // changing the spring clock.
+        M.CompositionTarget.Rendering -= ShapeFrame;
+        pendingShape = panel.Dispatcher.BeginInvoke(W.Threading.DispatcherPriority.ContextIdle,
+            new Action(() =>
+            {
+                pendingShape = null;
+                if (shapeAnimating && panelWanted)
+                    M.CompositionTarget.Rendering += ShapeFrame;
+            }));
+    }
+    void ShapeFrame(object sender, EventArgs e)
+    {
+        if (!shapeAnimating)
+            return;
+        double t = Math.Min(1, shapeClock.Elapsed.TotalMilliseconds / ShapeAnimMs);
+        // A gentle spring-like ease with about 2% overshoot at the top.
+        const double overshoot = .9;
+        double k = 1 + (overshoot + 1) * Math.Pow(t - 1, 3) +
+                    overshoot * Math.Pow(t - 1, 2);
+        ApplyVisualCornerRadius(shapeFromRadius + (shapeToRadius - shapeFromRadius) * k);
+        var results = panel.FindName("Results") as C.StackPanel;
+        if (results != null)
+            results.Height = Math.Max(0, shapeFromHeight + (shapeToHeight - shapeFromHeight) * k);
+        if (t >= 1)
+            FinishShapeAnimation();
+    }
+    void FinishShapeAnimation()
+    {
+        if (!shapeAnimating)
+            return;
+        shapeAnimating = false;
+        M.CompositionTarget.Rendering -= ShapeFrame;
+        var results = panel.FindName("Results") as C.StackPanel;
+        ApplyVisualCornerRadius(shapeToRadius);
+        if (shapeCollapsing)
+        {
+            if (results != null)
+            {
+                results.Visibility = W.Visibility.Collapsed;
+                results.Height = 0;
+            }
+            rows.Children.Clear();
+        }
+        else if (results != null)
+            results.Height = shapeToHeight;
+        var lensesCanvas = panel.FindName("Lenses") as C.Canvas;
+        if (lensesCanvas != null)
+            lensesCanvas.Opacity = 1;
+        var rimCanvas = panel.FindName("RimLight") as C.Canvas;
+        if (rimCanvas != null)
+            rimCanvas.Opacity = lightAppearance ? .6 : 1;
+        if (panelWanted && panel.IsVisible)
+            panel.Dispatcher.BeginInvoke(W.Threading.DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (!panelWanted || !panel.IsVisible || shapeAnimating)
+                    return;
+                if (themeRenderPending)
+                {
+                    themeRenderPending = false;
+                    Render();
+                }
+                UpdateRimLight();
+                RefreshBackdrop();
+            }));
+    }
+    void CancelShapeAnimation()
+    {
+        if (pendingShape != null)
+        {
+            pendingShape.Abort();
+            pendingShape = null;
+        }
+        if (!shapeAnimating)
+            return;
+        shapeAnimating = false;
+        M.CompositionTarget.Rendering -= ShapeFrame;
+        var lensesCanvas = panel.FindName("Lenses") as C.Canvas;
+        if (lensesCanvas != null)
+            lensesCanvas.Opacity = 1;
+        var rimCanvas = panel.FindName("RimLight") as C.Canvas;
+        if (rimCanvas != null)
+            rimCanvas.Opacity = lightAppearance ? .6 : 1;
+    }
+    void CompleteResultsLayout(C.StackPanel resultsPanel, bool wasVisible)
+    {
+        double previousHeight = resultsPanel.Height;
+        resultsPanel.Height = double.NaN;
+        resultsPanel.Measure(new W.Size(Math.Max(1, surface.Width - 2.6), double.PositiveInfinity));
+        double targetHeight = resultsPanel.DesiredSize.Height;
+        resultsPanel.Height = previousHeight;
+        double currentHeight = CurrentResultsHeight(resultsPanel);
+        if (!panelWanted || !panel.IsVisible)
+        {
+            resultsPanel.Height = targetHeight;
+            ApplyVisualCornerRadius(CollapsedRadius());
+            return;
+        }
+        if (shapeAnimating)
+        {
+            if (shapeCollapsing)
+            {
+                shapeCollapsing = false;
+                shapeFromRadius = cornerRadiusDip;
+                shapeFromHeight = currentHeight;
+                shapeToRadius = CollapsedRadius();
+                shapeToHeight = targetHeight;
+                shapeClock.Restart();
+            }
+            else
+            {
+                shapeToRadius = CollapsedRadius();
+                shapeToHeight = targetHeight;
+            }
+            return;
+        }
+        if (!wasVisible || Math.Abs(cornerRadiusDip - CollapsedRadius()) > .01)
+        {
+            if (!wasVisible)
+                PrepareRowReveal();
+            BeginShapeAnimation(CollapsedRadius(), targetHeight, false);
+        }
+        else
+        {
+            resultsPanel.Height = targetHeight;
+            ApplyVisualCornerRadius(CollapsedRadius());
+        }
+    }
+    void UpdateBackdropCompensation()
+    {
+        backdropCompensation = resultsExpanded ? (lightAppearance ? 1.06 : 1.02) : 1.0;
+    }
+    void PrepareRowReveal()
+    {
+        for (int i = 0; i < rows.Children.Count; i++)
+        {
+            var child = rows.Children[i] as W.UIElement;
+            if (child == null)
+                continue;
+            child.Opacity = 0;
+            var slide = new M.TranslateTransform(0, 8);
+            child.RenderTransform = slide;
+            TimeSpan delay = TimeSpan.FromMilliseconds(105 + i * 35);
+            var fade = new M.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(210))
+            {
+                BeginTime = delay,
+                EasingFunction = new M.Animation.QuadraticEase { EasingMode = M.Animation.EasingMode.EaseOut },
+                FillBehavior = M.Animation.FillBehavior.HoldEnd
+            };
+            child.BeginAnimation(W.UIElement.OpacityProperty, fade);
+            var move = new M.Animation.DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(230))
+            {
+                BeginTime = delay,
+                EasingFunction = new M.Animation.QuadraticEase { EasingMode = M.Animation.EasingMode.EaseOut },
+                FillBehavior = M.Animation.FillBehavior.HoldEnd
+            };
+            slide.BeginAnimation(M.TranslateTransform.YProperty, move);
+        }
+    }
+    void SetTextBrush(string name, M.Brush brush)
+    {
+        var block = panel.FindName(name) as C.TextBlock;
+        if (block != null)
+            block.Foreground = brush;
+    }
+    void UpdateThemeFromMedian(double medianLuma)
+    {
+        bool target = lightAppearance;
+        if (!themeKnown)
+        {
+            target = medianLuma > 85;
+            themeKnown = true;
+        }
+        else if (lightAppearance && medianLuma < 68)
+            target = false;
+        else if (!lightAppearance && medianLuma > 105)
+            target = true;
+        if (target != lightAppearance)
+            ApplyContentTheme(target);
+    }
+    void ApplyContentTheme(bool light)
+    {
+        lightAppearance = light;
+        if (light)
+        {
+            tintR = 32;
+            tintG = 36;
+            tintB = 45;
+            coverAlpha = 0x85;
+            coverR = 0xF2;
+            coverG = 0xF5;
+            coverB = 0xFA;
+            SetTextBrush("Hint", Solid(150, 60, 64, 72));
+            var query = panel.FindName("Query") as C.TextBox;
+            if (query != null)
+            {
+                var ink = Solid(255, 24, 28, 36);
+                query.Foreground = ink;
+                query.CaretBrush = ink;
+            }
+            var magnifier = panel.FindName("Magnifier") as System.Windows.Shapes.Path;
+            if (magnifier != null)
+                magnifier.Stroke = Solid(190, 45, 52, 64);
+            var drag = panel.FindName("DragHandle") as C.Border;
+            if (drag != null)
+                drag.Background = Solid(55, 30, 34, 42);
+            var escape = panel.FindName("Escape") as C.Border;
+            if (escape != null)
+            {
+                escape.Background = Solid(20, 30, 36, 46);
+                escape.BorderBrush = Solid(32, 30, 36, 46);
+            }
+            SetTextBrush("EscapeText", Solid(165, 30, 36, 46));
+            var divider = panel.FindName("Divider") as C.Border;
+            if (divider != null)
+                divider.Background = Solid(22, 30, 36, 46);
+            panel.Foreground = Solid(255, 24, 28, 36);
+            var rim = panel.FindName("RimLight") as C.Canvas;
+            if (rim != null)
+                rim.Opacity = .6;
+            var depth = panel.FindName("DepthShade") as C.Border;
+            if (depth != null)
+                depth.Opacity = .5;
+        }
+        else
+        {
+            tintR = tintG = tintB = 255;
+            coverAlpha = 0x94;
+            coverR = 0x16;
+            coverG = 0x18;
+            coverB = 0x1E;
+            SetTextBrush("Hint", Solid(125, 255, 255, 255));
+            var query = panel.FindName("Query") as C.TextBox;
+            if (query != null)
+            {
+                var ink = Solid(255, 255, 255, 255);
+                query.Foreground = ink;
+                query.CaretBrush = ink;
+            }
+            var magnifier = panel.FindName("Magnifier") as System.Windows.Shapes.Path;
+            if (magnifier != null)
+                magnifier.Stroke = Solid(192, 255, 255, 255);
+            var drag = panel.FindName("DragHandle") as C.Border;
+            if (drag != null)
+                drag.Background = Solid(38, 255, 255, 255);
+            var escape = panel.FindName("Escape") as C.Border;
+            if (escape != null)
+            {
+                escape.Background = Solid(12, 255, 255, 255);
+                escape.BorderBrush = Solid(20, 255, 255, 255);
+            }
+            SetTextBrush("EscapeText", Solid(168, 255, 255, 255));
+            var divider = panel.FindName("Divider") as C.Border;
+            if (divider != null)
+                divider.Background = Solid(20, 255, 255, 255);
+            panel.Foreground = Solid(255, 246, 247, 250);
+            var rim = panel.FindName("RimLight") as C.Canvas;
+            if (rim != null)
+                rim.Opacity = 1;
+            var depth = panel.FindName("DepthShade") as C.Border;
+            if (depth != null)
+                depth.Opacity = 1;
+        }
+        var cover = panel.FindName("Cover") as C.Border;
+        if (cover != null)
+            cover.Background = new M.SolidColorBrush(
+                M.Color.FromArgb((byte)coverAlpha, (byte)coverR, (byte)coverG, (byte)coverB));
+        UpdateBackdropCompensation();
+        if (panel.IsVisible)
+        {
+            if (shapeAnimating)
+                themeRenderPending = true;
+            else
+                Render();
+        }
     }
     static C.TextBlock Caption(string text, int size, byte alpha)
     {
@@ -831,18 +1414,45 @@ partial class Shade : Form
     }
     void Render()
     {
-        rows.Children.Clear();
+        var resultsPanel = (C.StackPanel)panel.FindName("Results");
+        bool wasVisible = resultsPanel.Visibility == W.Visibility.Visible;
         ((C.TextBlock)panel.FindName("Hint")).Visibility =
             box.Text.Length == 0 ? W.Visibility.Visible : W.Visibility.Hidden;
         ((C.TextBlock)panel.FindName("Hint")).Text = view < 0         ? "正在运行"
                                                      : view > 0       ? "最近使用"
                                                      : waitingForDrop ? "拖入图片编辑   ·   Esc 退出"
                                                                       : "搜索应用";
+        var notice = (C.TextBlock)panel.FindName("SelectionNotice");
+        notice.Visibility = needsReselect ? W.Visibility.Visible : W.Visibility.Collapsed;
+        if (needsReselect)
+            notice.Text = hits.Count == 0 ? "原结果已失效，请修改搜索" : "原结果已失效，按 Tab 重新选择";
         bool empty = view == 0 && string.IsNullOrWhiteSpace(box.Text);
-        ((C.StackPanel)panel.FindName("Results")).Visibility =
-            empty ? W.Visibility.Collapsed : W.Visibility.Visible;
+        resultsExpanded = !empty;
+        UpdateBackdropCompensation();
         if (empty)
+        {
+            if (panelWanted && panel.IsVisible && wasVisible && !shapeAnimating)
+                BeginShapeAnimation(CollapsedRadius(), 0, true);
+            else if (shapeAnimating && !shapeCollapsing)
+            {
+                shapeCollapsing = true;
+                shapeFromRadius = cornerRadiusDip;
+                shapeFromHeight = CurrentResultsHeight(resultsPanel);
+                shapeToRadius = CollapsedRadius();
+                shapeToHeight = 0;
+                shapeClock.Restart();
+            }
+            else if (!shapeAnimating)
+            {
+                rows.Children.Clear();
+                resultsPanel.Visibility = W.Visibility.Collapsed;
+                resultsPanel.Height = 0;
+                ApplyVisualCornerRadius(CollapsedRadius());
+            }
             return;
+        }
+        rows.Children.Clear();
+        resultsPanel.Visibility = W.Visibility.Visible;
         if (hits.Count == 0)
         {
             var hint = Caption(busy       ? "正在索引应用…"
@@ -857,7 +1467,7 @@ partial class Shade : Form
         {
             int index = i;
             var a = hits[i];
-            bool selected = i == pos;
+            bool selected = !needsReselect && i == pos;
             var card = new C.Border { Width = 104,
                                       Height = 104,
                                       ToolTip = a.name + "\n" + a.path,
@@ -865,8 +1475,8 @@ partial class Shade : Form
                                       CornerRadius = new W.CornerRadius(16),
                                       Cursor = I.Cursors.Hand,
                                       BorderThickness = new W.Thickness(1),
-                                      BorderBrush = Tint((byte)(selected ? 38 : 0)),
-                                      Background = Tint((byte)(selected ? 40 : 0)) };
+                                       BorderBrush = Tint((byte)(selected ? 24 : 0)),
+                                       Background = Tint((byte)(selected ? 18 : 0)) };
             var grid = new C.Grid();
             card.Child = grid;
             if (windows.Running(a))
@@ -877,10 +1487,10 @@ partial class Shade : Form
                                    VerticalAlignment = W.VerticalAlignment.Bottom,
                                    Margin = new W.Thickness(0, 0, 0, 6) });
             var stack = new C.StackPanel { VerticalAlignment = W.VerticalAlignment.Center };
-            var icon = new C.Image { Width = 40, Height = 40, Margin = new W.Thickness(0, 0, 0, 9) };
+            var icon = new C.Image { Width = 40, Height = 40, Margin = new W.Thickness(0, 0, 0, 9), Opacity = .92 };
             stack.Children.Add(icon);
             LoadIcon(a, icon);
-            var title = Caption(a.name, 14, 245);
+            var title = Caption(a.name, 14, 228);
             title.HorizontalAlignment = W.HorizontalAlignment.Center;
             title.MaxWidth = 96;
             stack.Children.Add(title);
@@ -888,17 +1498,26 @@ partial class Shade : Form
             card.MouseEnter += (s, e) =>
             {
                 if (!selected)
-                    card.Background = Tint(19);
+                    card.Background = Tint(12);
             };
+            I.MouseButton? pressed = null;
+            card.MouseDown += (s, e) => pressed = e.ChangedButton;
             card.MouseLeave += (s, e) =>
             {
+                pressed = null;
                 if (!selected)
                     card.Background = Tint(0);
             };
             card.MouseUp += (s, e) =>
             {
+                // A refresh or collapse can detach the pressed card before release.
+                bool paired = pressed == e.ChangedButton;
+                pressed = null;
+                if (!paired || !CurrentCard(card, index, a))
+                    return;
                 if (e.ChangedButton == I.MouseButton.Left || e.ChangedButton == I.MouseButton.Right)
                 {
+                    needsReselect = false;
                     pos = index;
                     Launch(false, e.ChangedButton == I.MouseButton.Right,
                            (I.Keyboard.Modifiers & I.ModifierKeys.Shift) != 0);
@@ -906,6 +1525,7 @@ partial class Shade : Form
             };
             rows.Children.Add(card);
         }
+        CompleteResultsLayout(resultsPanel, wasVisible);
     }
     protected override void WndProc(ref Message m)
     {
@@ -914,7 +1534,7 @@ partial class Shade : Form
         if (m.Msg == 0x312)
         {
             if (m.WParam.ToInt32() == 1)
-                Toggle();
+                Toggle(m.LParam.ToInt32() & 7);
             else if ((m.WParam.ToInt32() == 2 || m.WParam.ToInt32() == 3) && (probe || !Protected()))
                 CaptureArea(m.WParam.ToInt32() == 3);
             return;
@@ -926,7 +1546,7 @@ partial class Shade : Form
     {
         if (capturing)
             return;
-        panel.Hide();
+        HidePanelAndWait();
         capturing = true;
         try
         {
@@ -964,8 +1584,15 @@ partial class Shade : Form
     readonly Usage usage = new Usage(Path.Combine(data, "usage.tsv"));
     readonly WindowList windows = new WindowList();
     int view;
-    void Navigate(int direction)
+    void Navigate(int direction, bool repeat = false)
     {
+        if (composing)
+            return;
+        if (needsReselect && hits.Count > 0)
+        {
+            MoveBy(0);
+            return;
+        }
         if (box.Text.Length != 0)
         {
             MoveBy(direction);
@@ -982,6 +1609,8 @@ partial class Shade : Form
         {
             if (pos + 1 >= hits.Count)
             {
+                if (repeat)
+                    return;
                 explicitSelection = hits.Count > 0;
                 pos = offset = 0;
                 Render();
@@ -990,36 +1619,66 @@ partial class Shade : Form
                 MoveBy(1);
             return;
         }
+        if (repeat && view != 0)
+            return;
         windows.Refresh();
         waitingForDrop = false;
         view = direction;
         Search();
         explicitSelection = hits.Count > 0;
     }
-    void Search()
+    bool CurrentCard(C.Border card, int index, Entry item)
     {
-        explicitSelection = false;
-        pos = offset = 0;
-        hits = view < 0   ? windows.Active(all)
-               : view > 0 ? usage.Recent(all.Concat(windows.Active(all)).ToList())
-                          : usage.Results(all, Entry.Norm(box.Text));
+        return panelWanted && card.Parent == rows && index >= 0 && index < hits.Count && hits[index] == item;
+    }
+
+    void Search(bool refresh = false)
+    {
+        // Compute the complete selection before rendering. A refresh must not
+        // briefly highlight a replacement or silently change what Enter opens.
+        string query = view == 0 ? Entry.Norm(box.Text) : "";
+        bool sameQuery = query.Length != 0 && query == resultQuery;
+        resultQuery = query;
+        bool preserve = refresh && (panelWanted || explicitSelection || resume || regain.Enabled);
+        Entry previous = preserve && !needsReselect && pos >= 0 && pos < hits.Count ? hits[pos] : null;
+        var next = view < 0   ? windows.Active(all)
+                 : view > 0   ? usage.Recent(all.Concat(windows.Active(all)).ToList())
+                              : usage.Results(all, query, previous);
+        int index = previous == null ? -1 : next.FindIndex(x => x.SameTarget(previous));
+        // Spaces and punctuation alone do not constitute a new search.
+        needsReselect = (needsReselect && (preserve || sameQuery)) || (previous != null && index < 0);
+        if (index > 0 && view == 0 && !explicitSelection && !(resume && restoreSelection))
+        {
+            // Keep the default suggestion first only for this unchanged query.
+            var first = next[index];
+            next.RemoveAt(index);
+            next.Insert(0, first);
+            index = 0;
+        }
+        hits = next;
+        explicitSelection = index >= 0 && explicitSelection;
+        pos = Math.Max(0, index);
+        offset = Math.Max(pos - 5, Math.Min(offset, pos));
         Render();
     }
     void MoveBy(int i)
     {
+        if (needsReselect && hits.Count == 0)
+            return;
         explicitSelection = hits.Count > 0;
-        pos = Math.Max(0, Math.Min(hits.Count - 1, pos + i));
+        pos = needsReselect ? 0 : Math.Max(0, Math.Min(hits.Count - 1, pos + i));
+        needsReselect = false;
         offset = Math.Max(pos - 5, Math.Min(offset, pos));
         Render();
     }
     void Launch(bool admin = false, bool reveal = false, bool fresh = false)
     {
-        if (hits.Count == 0 || box.Text.Length > 0 && Entry.Norm(box.Text) == "")
+        if (needsReselect || hits.Count == 0 || box.Text.Length > 0 && Entry.Norm(box.Text) == "")
             return;
         var chosen = hits[pos];
         string p = chosen.path;
         windows.Refresh();
-        panel.Hide();
+        HidePanel();
         try
         {
             if (reveal && File.Exists(p))
@@ -1027,10 +1686,19 @@ partial class Shade : Form
                 Process.Start("explorer.exe", "/select,\"" + p + "\"");
                 return;
             }
-            if (!fresh && !admin && !reveal && windows.Switch(chosen, Tip))
+            if (!fresh && !admin && !reveal)
             {
-                usage.Record(chosen);
-                return;
+                var switched = windows.Switch(chosen);
+                if (switched == WindowList.SwitchResult.Activated)
+                {
+                    usage.Record(chosen);
+                    return;
+                }
+                if (switched == WindowList.SwitchResult.Denied)
+                {
+                    Tip("已有窗口，Windows 未允许切换。可从任务栏打开。");
+                    return;
+                }
             }
             if (view < 0 && !fresh && !admin && !reveal)
             {
@@ -1109,6 +1777,30 @@ partial class Shade : Form
         primary = secondary = privateKey = false;
         BindKeys();
     }
+    // The live panel exposes only registration flags, even when the status
+    // file is stale or read-only. Bit 5 marks a live status, bit 4 means paused.
+    const string HotkeyProperty = "Shade.Hotkeys.v1";
+    [DllImport("user32", CharSet = CharSet.Unicode)]
+    static extern bool SetProp(IntPtr window, string key, IntPtr value);
+    [DllImport("user32", CharSet = CharSet.Unicode)]
+    static extern IntPtr RemoveProp(IntPtr window, string key);
+    int publishedKeys = -1;
+    void PublishBindings(bool fallback, string status)
+    {
+        int flags = (primary ? 1 : 0) | (fallback ? 2 : 0) | (secondary ? 4 : 0) |
+                    (privateKey ? 8 : 0) | (paused ? 16 : 0);
+        SetProp(hwnd, HotkeyProperty, (IntPtr)(32 | flags));
+        tray.Text = status;
+        if (publishedKeys == flags)
+            return;
+        try
+        {
+            File.WriteAllText(Path.Combine(data, "keys.txt"), status);
+            publishedKeys = flags;
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
     void BindKeys()
     {
         if (!primary)
@@ -1127,11 +1819,7 @@ partial class Shade : Form
                                     : "快捷键被占用") +
                         (secondary ? " · 截图 Ctrl+Alt+Space" : " · 截图键被占用") +
                         (privateKey ? " · 隐私 +Shift" : " · 隐私键被占用");
-        if (status != tray.Text)
-        {
-            tray.Text = status;
-            File.WriteAllText(Path.Combine(data, "keys.txt"), status);
-        }
+        PublishBindings(fallback, status);
     }
     public Shade(bool preview = false)
     {
@@ -1228,6 +1916,7 @@ partial class Shade : Form
                 UnregisterHotKey(Handle, 2);
                 UnregisterHotKey(Handle, 3);
                 primary = secondary = privateKey = false;
+                PublishBindings(false, "Shade · 快捷键已暂停");
             }
             else
                 BindKeys();
@@ -1264,6 +1953,7 @@ partial class Shade : Form
         tray.Visible = true;
         tray.DoubleClick += (s, e) => Toggle();
         windows.Start();
+        Disposed += (s, e) => RemoveProp(hwnd, HotkeyProperty);
         BindKeys();
         Search();
         PreparePanel();
@@ -1365,7 +2055,7 @@ partial class Shade : Form
         PreparePanel();
         panel.Left = -10000;
         panel.Opacity = 0;
-        int focused = 0, normal = 0, alt = 0;
+        int focused = 0, normal = 0, alt = 0, caretNormal = 0, caretAlt = 0;
         for (int i = 0; i < 12; i++)
         {
             box.Clear();
@@ -1373,18 +2063,34 @@ partial class Shade : Form
             if (panel.IsActive && box.IsKeyboardFocused)
                 focused++;
             SendMessage(hwnd, i % 2 == 0 ? 0x102 : 0x106, (IntPtr)119, (IntPtr)1);
+            bool caretAtEnd = box.CaretIndex == box.Text.Length && box.SelectionLength == 0;
             if (box.Text == "w")
             {
                 if (i % 2 == 0)
+                {
                     normal++;
+                    if (caretAtEnd)
+                        caretNormal++;
+                }
                 else
+                {
                     alt++;
+                    if (caretAtEnd)
+                        caretAlt++;
+                }
             }
             panel.Hide();
         }
+        box.Text = "ab";
+        box.Select(0, 2);
+        ShowQuery();
+        SendMessage(hwnd, 0x106, (IntPtr)'x', (IntPtr)1);
+        bool replacedAtCaret = box.Text == "x" && box.CaretIndex == 1 && box.SelectionLength == 0;
+        panel.Hide();
         File.WriteAllText(Path.Combine(data, "focus-test.txt"),
                           "Focus " + focused + "/12 Char " + normal + "/6 Alt " + alt + "/6 Wheel " +
-                              CheckWheel() + " ListReturn " + CheckListReturn());
+                              CheckWheel() + " ListReturn " + CheckListReturn() + " CaretNormal " +
+                              caretNormal + "/6 CaretAlt " + caretAlt + "/6 CaretReplace " + replacedAtCaret);
     }
     void Preview()
     {
@@ -1401,7 +2107,7 @@ partial class Shade : Form
                                                    (int)Math.Ceiling(panel.ActualHeight * dpi), 96 * dpi,
                                                    96 * dpi, M.PixelFormats.Pbgra32);
         box.Select(box.Text.Length, 0);
-        bmp.Render(surface);
+        bmp.Render((W.UIElement)panel.Content);
         var enc = new M.Imaging.PngBitmapEncoder();
         enc.Frames.Add(M.Imaging.BitmapFrame.Create(bmp));
         using (var fs = File.Create(Path.Combine(data, "preview.png"))) enc.Save(fs);
@@ -1416,7 +2122,7 @@ partial class Shade : Form
         var idle = new M.Imaging.RenderTargetBitmap((int)Math.Ceiling(panel.ActualWidth * dpi),
                                                     (int)Math.Ceiling(full), 96 * dpi, 96 * dpi,
                                                     M.PixelFormats.Pbgra32);
-        idle.Render(surface);
+        idle.Render((W.UIElement)panel.Content);
         var png = new M.Imaging.PngBitmapEncoder();
         png.Frames.Add(M.Imaging.BitmapFrame.Create(idle));
         using (var fs = File.Create(Path.Combine(data, "idle.png"))) png.Save(fs);

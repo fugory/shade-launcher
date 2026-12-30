@@ -43,8 +43,14 @@ class SearchBench
             var u = Activator.CreateInstance(usage, new object[] { null });
             var norm = entry.GetMethod("Norm");
             var results = usage.GetMethod("Results");
+            // Compare builds with and without the optional refresh anchor.
+            var arguments = new object[results.GetParameters().Length];
+            arguments[0] = items;
             Func<string, IList> run = q =>
-                (IList)results.Invoke(u, new object[] { items, norm.Invoke(null, new object[] { q }) });
+            {
+                arguments[1] = norm.Invoke(null, new object[] { q });
+                return (IList)results.Invoke(u, arguments);
+            };
             var saved = items.Cast<object>().ToArray();
             runs.Add(run);
             if (a.GetType("Spelling") != null)

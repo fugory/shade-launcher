@@ -228,22 +228,25 @@ sealed class WindowList : IDisposable
         }
         return result;
     }
-    public bool Switch(Entry app, Action<string> tip)
+    public enum SwitchResult { NotFound, Activated, Denied }
+    internal static SwitchResult ActivationResult(bool accepted, bool foreground)
+    {
+        return accepted || foreground ? SwitchResult.Activated : SwitchResult.Denied;
+    }
+    public SwitchResult Switch(Entry app)
     {
         var w = items.FirstOrDefault(x => Matches(app, x));
         if (w == null)
-            return false;
+            return SwitchResult.NotFound;
         int pid;
         GetWindowThreadProcessId(w.h, out pid);
         if (pid != w.pid || !IsWindowVisible(w.h))
-            return false;
+            return SwitchResult.NotFound;
         if (IsIconic(w.h))
             ShowWindowAsync(w.h, 9);
         IntPtr popup = GetLastActivePopup(w.h);
         var target = IsWindowVisible(popup) ? popup : w.h;
-        if (!SetForegroundWindow(target) && GetForegroundWindow() != target)
-            tip("已有窗口，Windows 未允许切换。可从任务栏打开。");
-        return true;
+        return ActivationResult(SetForegroundWindow(target), GetForegroundWindow() == target);
     }
     public static bool IsBrowser(Entry a)
     {

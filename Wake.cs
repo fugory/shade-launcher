@@ -58,21 +58,40 @@ partial class Shade
         }
         SetIconWhenReady(item, target, task);
     }
-    async void SetIconWhenReady(Entry item, C.Image target, Task<M.Imaging.BitmapSource> task)
+    void SetIconWhenReady(Entry item, C.Image target, Task<M.Imaging.BitmapSource> task)
     {
-        try
+        // Do not capture the ambient (WinForms) synchronization context here:
+        // a late icon continuation would post to a disposed control after a
+        // test/exit and terminate the process. Marshal explicitly to the WPF
+        // dispatcher instead.
+        task.ContinueWith(t =>
         {
-            var image = await task;
-            item.icon = image;
-            target.Source = image;
-        }
-        catch (Exception)
-        {
-        }
-        finally
-        {
-            loading.Remove(item);
-        }
+            var dispatcher = panel.Dispatcher;
+            if (dispatcher == null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+                return;
+            var image = t.Status == TaskStatus.RanToCompletion ? t.Result : null;
+            try
+            {
+                dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        if (image != null)
+                        {
+                            item.icon = image;
+                            target.Source = image;
+                        }
+                    }
+                    finally
+                    {
+                        loading.Remove(item);
+                    }
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }, TaskScheduler.Default);
     }
     enum Motion
     {
@@ -127,19 +146,23 @@ partial class Shade
     }
     static A.DoubleAnimation Ease(double from, double to)
     {
-        return new A.DoubleAnimation(from, to, TimeSpan.FromMilliseconds(180)) {
+        return new A.DoubleAnimation(from, to, TimeSpan.FromMilliseconds(160)) {
             EasingFunction = new A.QuadraticEase { EasingMode = A.EasingMode.EaseOut },
             FillBehavior = A.FillBehavior.Stop
         };
     }
+    const double RevealStart = .94;
     void PrepareAppearance()
     {
         animateReveal =
             motion == Motion.On || (motion == Motion.System && W.SystemParameters.ClientAreaAnimation);
         reveal.BeginAnimation(M.ScaleTransform.ScaleXProperty, null);
         reveal.BeginAnimation(M.ScaleTransform.ScaleYProperty, null);
-        reveal.ScaleX = reveal.ScaleY = animateReveal ? .90 : 1;
+        reveal.ScaleX = reveal.ScaleY = animateReveal ? RevealStart : 1;
         surface.RenderTransform = reveal;
+        UpdateRevealOrigin();
+        UpdateCornerRadius();
+        UpdateRimLight();
         var edge = (C.Border)panel.FindName("EdgeGlow");
         edge.BeginAnimation(W.UIElement.OpacityProperty, null);
         edge.Opacity = animateReveal ? .68 : 0;
@@ -152,16 +175,19 @@ partial class Shade
             var edge = (C.Border)panel.FindName("EdgeGlow");
             reveal.ScaleX = reveal.ScaleY = 1;
             edge.Opacity = 0;
-            reveal.BeginAnimation(M.ScaleTransform.ScaleXProperty, Ease(.90, 1));
-            reveal.BeginAnimation(M.ScaleTransform.ScaleYProperty, Ease(.90, 1));
+            UpdateRevealOrigin();
+            reveal.BeginAnimation(M.ScaleTransform.ScaleXProperty, Ease(RevealStart, 1));
+            reveal.BeginAnimation(M.ScaleTransform.ScaleYProperty, Ease(RevealStart, 1));
             edge.BeginAnimation(W.UIElement.OpacityProperty, Ease(.68, 0));
         }
         int id = showId;
         StartLiveGlass();
+        clickTimer.Start();
+        UpdateClickThrough();
         panel.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,
                                      new Action(() =>
                                                 {
-                                                    if (panel.IsVisible && id == showId)
+                                                    if (panelWanted && panel.IsVisible && id == showId)
                                                     {
                                                         windows.Refresh();
                                                         if (hits.Count > 0)
@@ -185,7 +211,7 @@ partial class Shade
         EventHandler capture = (sender, args) =>
         {
             double current = reveal.ScaleX;
-            string phase = current < .935      ? "start"
+            string phase = current < .955      ? "start"
                            : current < .99     ? "middle"
                            : current >= .99999 ? "end"
                                                : null;

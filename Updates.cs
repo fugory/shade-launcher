@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -87,7 +87,8 @@ partial class Shade
         miss.Tick += (s, e) =>
         {
             miss.Stop();
-            if (!panel.IsVisible || busy || view != 0 || DateTime.UtcNow < nextMiss || !WeakMatch())
+            if (!panelWanted || !panel.IsVisible || busy || view != 0 || DateTime.UtcNow < nextMiss ||
+                !WeakMatch())
                 return;
             nextMiss = DateTime.UtcNow.AddSeconds(30);
             RefreshIndex();
@@ -109,8 +110,13 @@ partial class Shade
         if (!monitoring)
             return;
         miss.Stop();
-        if (panel.IsVisible && !waitingForDrop && WeakMatch())
+        if (panelWanted && !waitingForDrop && WeakMatch())
             miss.Start();
+    }
+    bool IndexIsCurrent()
+    {
+        // Scans are serialized. Either flag means a newer request is waiting.
+        return !stopped && !refreshAgain && !changes.Enabled;
     }
     void RefreshIndex()
     {
@@ -139,7 +145,7 @@ partial class Shade
                                                  busy = false;
                                                  if (t.IsFaulted)
                                                      Tip(t.Exception.GetBaseException().Message);
-                                                 else
+                                                 else if (IndexIsCurrent())
                                                  {
                                                      excluded = t.Result.gameNames;
                                                      ApplyIndex(t.Result.apps);
@@ -154,14 +160,8 @@ partial class Shade
     }
     void ApplyIndex(List<Entry> updated)
     {
-        string selected = explicitSelection && hits.Count > 0 ? hits[pos].path : null;
         all = updated;
-        Search();
-        if (selected == null)
-            return;
-        int i = hits.FindIndex(x => string.Equals(x.path, selected, StringComparison.OrdinalIgnoreCase));
-        if (i >= 0)
-            MoveBy(i);
+        Search(true);
     }
     void StopUpdates()
     {
@@ -235,12 +235,13 @@ partial class Shade
             launches.Add(new LaunchStamp { time = Environment.TickCount });
             manualLeave = true;
             LostPanel();
+            HidePanelAndWait();
             log.Add("ManualLeave " + (!panel.IsVisible && !regain.Enabled));
             File.WriteAllLines(Path.Combine(data, "updates-test.txt"), log);
         }
         finally
         {
-            panel.Hide();
+            HidePanelAndWait();
             StopUpdates();
             File.Delete(link);
             Directory.Delete(dir, false);
@@ -308,97 +309,168 @@ partial class Shade
     }
     bool Leaving()
     {
-        return manualLeave || new[] { 1, 2, 4, 9, 91, 92 }.Any(k => GetAsyncKeyState(k) < 0);
+        // Plain Tab belongs to result navigation. Only Alt+Tab leaves Shade.
+        return manualLeave || GetAsyncKeyState(1) < 0 || GetAsyncKeyState(2) < 0 ||
+               GetAsyncKeyState(4) < 0 || GetAsyncKeyState(91) < 0 || GetAsyncKeyState(92) < 0 ||
+               (GetAsyncKeyState(9) < 0 && GetAsyncKeyState(18) < 0);
     }
+
+    Entry restoreEntry;
+    int restoreStart, restoreLength;
+    IntPtr interruptedBy;
+
+    void SaveQueryPosition()
+    {
+        restoreSelection = explicitSelection && pos >= 0 && pos < hits.Count;
+        restoreEntry = restoreSelection ? hits[pos] : null;
+        restoreStart = box.SelectionStart;
+        restoreLength = box.SelectionLength;
+    }
+
+    void RestoreQueryPosition()
+    {
+        regain.Stop();
+        resume = false;
+        if (restoreSelection && !needsReselect)
+        {
+            int index = hits.FindIndex(x => x.SameTarget(restoreEntry));
+            if (index >= 0)
+                MoveBy(index - pos);
+            else
+            {
+                explicitSelection = false;
+                needsReselect = true;
+                Render();
+            }
+        }
+        int start = Math.Min(restoreStart, box.Text.Length);
+        box.Select(start, Math.Min(restoreLength, box.Text.Length - start));
+        restoreEntry = null;
+        restoreSelection = false;
+    }
+
     void LostPanel()
     {
-        restoreSelection = explicitSelection;
-        StopWheel();
-        if (!panel.IsVisible || waitingForDrop)
+        // HidePanel clears the live selection before the delayed HWND hide.
+        // Its Deactivated notification must not replace the saved selection.
+        if (!panelWanted || !panel.IsVisible || regain.Enabled)
             return;
-        Prune();
-        if (launches.Count == 0 || Leaving())
+        if (waitingForDrop)
         {
-            panel.Hide();
+            StopWheel();
             return;
         }
+        Prune();
+        if (launches.Count == 0 || Leaving() || panelDragging)
+        {
+            HidePanel();
+            return;
+        }
+        SaveQueryPosition();
+        // Retain the existing click observer during the short recovery window.
+        // Wheel navigation still requires the panel to be in the foreground.
+        wheelSession++;
         lostAt = Environment.TickCount;
-        regain.Stop();
+        interruptedBy = GetForegroundWindow();
+        if (interruptedBy == hwnd)
+            interruptedBy = IntPtr.Zero;
         regain.Start();
+        // Try a known interrupter on the next dispatcher turn. Use the timer
+        // when Windows is still handing off the foreground.
+        if (interruptedBy != IntPtr.Zero)
+        {
+            int session = showId;
+            panel.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() =>
+            {
+                if (session == showId && regain.Enabled && GetForegroundWindow() == interruptedBy)
+                    TryRegain();
+            }));
+        }
     }
     static bool CanRestore(bool matched, int attempts, bool unchanged, bool left)
     {
         return matched && attempts < 2 && unchanged && !left;
     }
-    void TryRegain()
+
+    bool MatchLaunch(IntPtr other)
     {
-        regain.Stop();
-        if (!panel.IsVisible || waitingForDrop)
-            return;
-        var other = GetForegroundWindow();
-        if (other == hwnd)
-        {
-            explicitSelection = restoreSelection;
-            StartWheel();
-            FocusQuery();
-            return;
-        }
-        Prune();
-        if (Leaving() || launches.Count == 0 || Protected())
-        {
-            panel.Hide();
-            return;
-        }
-        if (other == IntPtr.Zero && unchecked((uint)(Environment.TickCount - lostAt)) < 300)
-        {
-            regain.Start();
-            return;
-        }
+        if (other == IntPtr.Zero)
+            return false;
         int id;
         GetWindowThreadProcessId(other, out id);
-        bool match = false;
         try
         {
             using (var p = Process.GetProcessById(id))
             {
                 string name = p.ProcessName.ToLowerInvariant();
                 if (name == "consent" || name == "explorer" || name == "credentialuibroker" ||
-                    name == "logonui" || id == Process.GetCurrentProcess().Id)
-                {
-                    panel.Hide();
-                    return;
-                }
+                    name == "logonui")
+                    return false;
+                using (var self = Process.GetCurrentProcess())
+                    if (id == self.Id)
+                        return false;
                 string file = p.MainModule.FileName;
-                match = launches.Any(x => x.Matches(id, file));
+                return launches.Any(x => x.Matches(id, file));
             }
         }
-        catch (ArgumentException)
+        catch (ArgumentException) { }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        catch (NotSupportedException) { }
+        return false;
+    }
+
+    void TryRegain()
+    {
+        if (!regain.Enabled)
+            return;
+        if (!panelWanted || !panel.IsVisible || waitingForDrop)
         {
+            regain.Stop();
+            return;
         }
-        catch (InvalidOperationException)
+        var other = GetForegroundWindow();
+        if (other == hwnd)
         {
+            RestoreQueryPosition();
+            StartWheel();
+            FocusQuery();
+            return;
         }
-        catch (System.ComponentModel.Win32Exception)
+        Prune();
+        if (Leaving() || launches.Count == 0 || Protected() || !Fresh(Environment.TickCount, lostAt))
         {
+            HidePanel();
+            return;
         }
-        catch (NotSupportedException)
-        {
-        }
-        if (CanRestore(match, recoveries, GetForegroundWindow() == other, Leaving()))
+        if (other == IntPtr.Zero && unchecked((uint)(Environment.TickCount - lostAt)) < 300)
+            return; // Timer stays armed until Windows has a foreground window.
+
+        bool match = (interruptedBy == IntPtr.Zero || interruptedBy == other) && MatchLaunch(other);
+        ResolveInterruption(other, match, GetForegroundWindow, () => SetForegroundWindow(hwnd));
+    }
+
+    // Recheck the foreground after resolving the process and after attempting
+    // activation. A second focus change invalidates the original decision.
+    void ResolveInterruption(IntPtr other, bool match, Func<IntPtr> foreground, Action activate)
+    {
+        if (CanRestore(match, recoveries, foreground() == other, Leaving()))
         {
             recoveries++;
-            SetForegroundWindow(hwnd);
-            if (GetForegroundWindow() == hwnd)
+            activate();
+            // Activated may already have restored focus synchronously.
+            if (!regain.Enabled)
+                return;
+            if (foreground() == hwnd)
             {
-                explicitSelection = restoreSelection;
+                RestoreQueryPosition();
                 StartWheel();
                 FocusQuery();
                 return;
             }
         }
-        // Windows can deny activation. Preserve the query for a quick manual
-        // return.
-        resume = match && !Leaving() && box.Text.Length != 0;
-        panel.Hide();
+        resume = match && !Leaving() && foreground() == other &&
+                 (box.Text.Length != 0 || restoreSelection);
+        HidePanel();
     }
 }
