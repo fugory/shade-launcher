@@ -302,15 +302,12 @@ partial class Shade : Form
     // Collapsed search bar uses a full capsule; expanded results use a smaller
     // rounded panel. Both the SDF and the hit test read this field.
     double cornerRadiusDip = 20;
-    bool lightAppearance, themeKnown;
+    bool lightAppearance;
     internal bool LightTheme { get { return lightAppearance; } }
-    static int tintR = 255, tintG = 255, tintB = 255;
-    bool shapeAnimating, shapeCollapsing, themeRenderPending;
+    bool shapeAnimating, shapeCollapsing;
     readonly Stopwatch shapeClock = new Stopwatch();
     double shapeFromRadius, shapeToRadius, shapeFromHeight, shapeToHeight;
     const double ShapeAnimMs = 300;
-    bool resultsExpanded;
-    double backdropCompensation = 1.0;
     Point BodyOriginPx()
     {
         return new Point((int)Math.Round((double)(panel.Left * dpi + ShadowPadLeft * dpi)),
@@ -616,7 +613,8 @@ partial class Shade : Form
         {
             hideTimer.Stop();
             hidePending = false;
-            panel.Opacity = 1;
+            if (!awaitingBackdrop)
+                panel.Opacity = 1;
         }
         panelWanted = true;
         int id = ++showId;
@@ -1053,13 +1051,7 @@ partial class Shade : Form
         };
         Place();
     }
-    static M.Brush Tint(byte a)
-    {
-        var b = new M.SolidColorBrush(M.Color.FromArgb(a, (byte)tintR, (byte)tintG, (byte)tintB));
-        b.Freeze();
-        return b;
-    }
-    static M.Brush Solid(byte a, byte r, byte g, byte b)
+    static M.SolidColorBrush Solid(byte a, byte r, byte g, byte b)
     {
         var brush = new M.SolidColorBrush(M.Color.FromArgb(a, r, g, b));
         brush.Freeze();
@@ -1084,7 +1076,7 @@ partial class Shade : Form
         SetCornerRadius("ShadowFar", radius);
         SetCornerRadius("ShadowNear", radius);
         SetCornerRadius("Glass", radius);
-        SetCornerRadius("Cover", Math.Max(0, radius - .8));
+
         SetCornerRadius("DepthShade", Math.Max(0, radius - .6));
         SetCornerRadius("EdgeGlow", radius);
     }
@@ -1114,7 +1106,6 @@ partial class Shade : Form
         shapeToRadius = toRadius;
         shapeToHeight = toHeight;
         shapeAnimating = true;
-        themeRenderPending = false;
         if (results != null)
         {
             results.Visibility = W.Visibility.Visible;
@@ -1181,17 +1172,12 @@ partial class Shade : Form
             lensesCanvas.Opacity = 1;
         var rimCanvas = panel.FindName("RimLight") as C.Canvas;
         if (rimCanvas != null)
-            rimCanvas.Opacity = lightAppearance ? .6 : 1;
+            rimCanvas.Opacity = .85;
         if (panelWanted && panel.IsVisible)
             panel.Dispatcher.BeginInvoke(W.Threading.DispatcherPriority.Loaded, new Action(() =>
             {
                 if (!panelWanted || !panel.IsVisible || shapeAnimating)
                     return;
-                if (themeRenderPending)
-                {
-                    themeRenderPending = false;
-                    Render();
-                }
                 UpdateRimLight();
                 RefreshBackdrop();
             }));
@@ -1212,7 +1198,7 @@ partial class Shade : Form
             lensesCanvas.Opacity = 1;
         var rimCanvas = panel.FindName("RimLight") as C.Canvas;
         if (rimCanvas != null)
-            rimCanvas.Opacity = lightAppearance ? .6 : 1;
+            rimCanvas.Opacity = .85;
     }
     void CompleteResultsLayout(C.StackPanel resultsPanel, bool wasVisible)
     {
@@ -1258,10 +1244,6 @@ partial class Shade : Form
             ApplyVisualCornerRadius(CollapsedRadius());
         }
     }
-    void UpdateBackdropCompensation()
-    {
-        backdropCompensation = resultsExpanded ? (lightAppearance ? 1.06 : 1.02) : 1.0;
-    }
     void PrepareRowReveal()
     {
         for (int i = 0; i < rows.Children.Count; i++)
@@ -1289,126 +1271,14 @@ partial class Shade : Form
             slide.BeginAnimation(M.TranslateTransform.YProperty, move);
         }
     }
-    void SetTextBrush(string name, M.Brush brush)
+    sealed class ResultCard : C.Border
     {
-        var block = panel.FindName(name) as C.TextBlock;
-        if (block != null)
-            block.Foreground = brush;
+        internal C.TextBlock Title;
+        internal bool Selected, Light;
     }
-    void UpdateThemeFromMedian(double medianLuma)
+    C.TextBlock Caption(string text, int size, byte alpha)
     {
-        bool target = lightAppearance;
-        if (!themeKnown)
-        {
-            target = medianLuma > 85;
-            themeKnown = true;
-        }
-        else if (lightAppearance && medianLuma < 68)
-            target = false;
-        else if (!lightAppearance && medianLuma > 105)
-            target = true;
-        if (target != lightAppearance)
-            ApplyContentTheme(target);
-    }
-    void ApplyContentTheme(bool light)
-    {
-        lightAppearance = light;
-        if (light)
-        {
-            tintR = 32;
-            tintG = 36;
-            tintB = 45;
-            coverAlpha = 0x85;
-            coverR = 0xF2;
-            coverG = 0xF5;
-            coverB = 0xFA;
-            SetTextBrush("Hint", Solid(150, 60, 64, 72));
-            var query = panel.FindName("Query") as C.TextBox;
-            if (query != null)
-            {
-                var ink = Solid(255, 24, 28, 36);
-                query.Foreground = ink;
-                query.CaretBrush = ink;
-            }
-            var magnifier = panel.FindName("Magnifier") as System.Windows.Shapes.Path;
-            if (magnifier != null)
-                magnifier.Stroke = Solid(190, 45, 52, 64);
-            var drag = panel.FindName("DragHandle") as C.Border;
-            if (drag != null)
-                drag.Background = Solid(55, 30, 34, 42);
-            var escape = panel.FindName("Escape") as C.Border;
-            if (escape != null)
-            {
-                escape.Background = Solid(20, 30, 36, 46);
-                escape.BorderBrush = Solid(32, 30, 36, 46);
-            }
-            SetTextBrush("EscapeText", Solid(165, 30, 36, 46));
-            var divider = panel.FindName("Divider") as C.Border;
-            if (divider != null)
-                divider.Background = Solid(22, 30, 36, 46);
-            panel.Foreground = Solid(255, 24, 28, 36);
-            var rim = panel.FindName("RimLight") as C.Canvas;
-            if (rim != null)
-                rim.Opacity = .6;
-            var depth = panel.FindName("DepthShade") as C.Border;
-            if (depth != null)
-                depth.Opacity = .5;
-        }
-        else
-        {
-            tintR = tintG = tintB = 255;
-            coverAlpha = 0x94;
-            coverR = 0x16;
-            coverG = 0x18;
-            coverB = 0x1E;
-            SetTextBrush("Hint", Solid(125, 255, 255, 255));
-            var query = panel.FindName("Query") as C.TextBox;
-            if (query != null)
-            {
-                var ink = Solid(255, 255, 255, 255);
-                query.Foreground = ink;
-                query.CaretBrush = ink;
-            }
-            var magnifier = panel.FindName("Magnifier") as System.Windows.Shapes.Path;
-            if (magnifier != null)
-                magnifier.Stroke = Solid(192, 255, 255, 255);
-            var drag = panel.FindName("DragHandle") as C.Border;
-            if (drag != null)
-                drag.Background = Solid(38, 255, 255, 255);
-            var escape = panel.FindName("Escape") as C.Border;
-            if (escape != null)
-            {
-                escape.Background = Solid(12, 255, 255, 255);
-                escape.BorderBrush = Solid(20, 255, 255, 255);
-            }
-            SetTextBrush("EscapeText", Solid(168, 255, 255, 255));
-            var divider = panel.FindName("Divider") as C.Border;
-            if (divider != null)
-                divider.Background = Solid(20, 255, 255, 255);
-            panel.Foreground = Solid(255, 246, 247, 250);
-            var rim = panel.FindName("RimLight") as C.Canvas;
-            if (rim != null)
-                rim.Opacity = 1;
-            var depth = panel.FindName("DepthShade") as C.Border;
-            if (depth != null)
-                depth.Opacity = 1;
-        }
-        var cover = panel.FindName("Cover") as C.Border;
-        if (cover != null)
-            cover.Background = new M.SolidColorBrush(
-                M.Color.FromArgb((byte)coverAlpha, (byte)coverR, (byte)coverG, (byte)coverB));
-        UpdateBackdropCompensation();
-        if (panel.IsVisible)
-        {
-            if (shapeAnimating)
-                themeRenderPending = true;
-            else
-                Render();
-        }
-    }
-    static C.TextBlock Caption(string text, int size, byte alpha)
-    {
-        return new C.TextBlock { Text = text, FontSize = size, Foreground = Tint(alpha),
+        return new C.TextBlock { Text = text, FontSize = size, Foreground = Ink(lightAppearance, alpha),
                                  TextTrimming = W.TextTrimming.CharacterEllipsis,
                                  VerticalAlignment = W.VerticalAlignment.Center };
     }
@@ -1427,8 +1297,6 @@ partial class Shade : Form
         if (needsReselect)
             notice.Text = hits.Count == 0 ? "原结果已失效，请修改搜索" : "原结果已失效，按 Tab 重新选择";
         bool empty = view == 0 && string.IsNullOrWhiteSpace(box.Text);
-        resultsExpanded = !empty;
-        UpdateBackdropCompensation();
         if (empty)
         {
             if (panelWanted && panel.IsVisible && wasVisible && !shapeAnimating)
@@ -1468,15 +1336,15 @@ partial class Shade : Form
             int index = i;
             var a = hits[i];
             bool selected = !needsReselect && i == pos;
-            var card = new C.Border { Width = 104,
+            var card = new ResultCard { Width = 104, Selected = selected, Light = lightAppearance,
                                       Height = 104,
                                       ToolTip = a.name + "\n" + a.path,
                                       Margin = new W.Thickness(4, 0, 4, 0),
                                       CornerRadius = new W.CornerRadius(16),
                                       Cursor = I.Cursors.Hand,
                                       BorderThickness = new W.Thickness(1),
-                                       BorderBrush = Tint((byte)(selected ? 24 : 0)),
-                                       Background = Tint((byte)(selected ? 18 : 0)) };
+                                       BorderBrush = Ink(lightAppearance, (byte)(selected ? 24 : 0)),
+                                       Background = Ink(lightAppearance, (byte)(selected ? 18 : 0)) };
             var grid = new C.Grid();
             card.Child = grid;
             if (windows.Running(a))
@@ -1493,12 +1361,13 @@ partial class Shade : Form
             var title = Caption(a.name, 14, 228);
             title.HorizontalAlignment = W.HorizontalAlignment.Center;
             title.MaxWidth = 96;
+            card.Title = title;
             stack.Children.Add(title);
             grid.Children.Add(stack);
             card.MouseEnter += (s, e) =>
             {
                 if (!selected)
-                    card.Background = Tint(12);
+                    card.Background = Ink(card.Light, 14);
             };
             I.MouseButton? pressed = null;
             card.MouseDown += (s, e) => pressed = e.ChangedButton;
@@ -1506,7 +1375,7 @@ partial class Shade : Form
             {
                 pressed = null;
                 if (!selected)
-                    card.Background = Tint(0);
+                    card.Background = Ink(false, 0);
             };
             card.MouseUp += (s, e) =>
             {

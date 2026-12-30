@@ -109,6 +109,62 @@ partial class Shade
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             var b = ClientRectangle;
+            if (mode == "plain")
+            {
+                g.Clear(Color.FromArgb(splitX, splitX, splitX));
+                return;
+            }
+            if (mode == "print")
+            {
+                g.Clear(Color.FromArgb(29, 30, 34));
+                using (var font = new Font("Segoe UI", 12f))
+                    for (int y = 0; y < b.Height; y += 24)
+                        for (int x = 0; x < b.Width; x += 344)
+                            g.DrawString("June 18   Plan the next design review", font, Brushes.White, x, y);
+                return;
+            }
+            if (mode == "fabric")
+            {
+                g.Clear(Color.FromArgb(27, 27, 27));
+                for (int x = 0; x < b.Width; x += 6)
+                    g.FillRectangle(Brushes.White, x, 0, 1, b.Height);
+                return;
+            }
+            if (mode == "swatches")
+            {
+                Color[] swatches = { Color.FromArgb(248, 126, 74), Color.FromArgb(64, 168, 186),
+                                     Color.FromArgb(120, 92, 190), Color.FromArgb(240, 202, 85) };
+                for (int x = 0; x < b.Width; x += 160)
+                    using (var brush = new SolidBrush(swatches[(x / 160) % 4]))
+                        g.FillRectangle(brush, x, 0, 160, b.Height);
+                return;
+            }
+            if (mode == "diagonal" || mode == "leftStripe")
+            {
+                g.Clear(Color.FromArgb(30, 38, 60));
+                using (var brush = new SolidBrush(Color.FromArgb(239, 178, 93)))
+                    for (int x = 0; x < b.Width + b.Height; x += 252)
+                        g.FillPolygon(brush, new[] { new Point(x,0), new Point(x+112,0),
+                            new Point(x+112-b.Height,b.Height), new Point(x-b.Height,b.Height) });
+                if (mode == "leftStripe")
+                    using (var brush = new SolidBrush(Color.FromArgb(splitX, splitX, splitX)))
+                        g.FillRectangle(brush, b.Width/2 - 474, 0, b.Width, b.Height);
+                return;
+            }
+            if (mode == "material")
+            {
+                g.Clear(lineX == 1 ? Color.White : Color.FromArgb(24, 24, 24));
+                g.FillRectangle(lineX == 1 ? Brushes.Black : Brushes.White, splitX, 0, b.Width, b.Height);
+                return;
+            }
+            if (mode == "calibrate")
+            {
+                g.Clear(Color.Black);
+                g.FillRectangle(Brushes.Red, lineX, 0, b.Width - lineX, lineY);
+                g.FillRectangle(Brushes.Lime, 0, lineY, lineX, b.Height - lineY);
+                g.FillRectangle(Brushes.Yellow, lineX, lineY, b.Width - lineX, b.Height - lineY);
+                return;
+            }
             if (mode == "stripes")
             {
                 var colors = new[] { Color.Red, Color.Lime, Color.Blue };
@@ -245,7 +301,7 @@ partial class Shade
                 bg.Activate();
                 GP_Wait(300);
             }
-            test.gpBurst = mode == "burst" || mode == "alt";
+            test.gpBurst = mode == "reopen" || mode == "optics" || mode == "theme" || mode == "material" || mode == "calibrate" || mode == "burst" || mode == "alt";
             if (test.gpBurst || mode == "results" || mode == "continuity" || mode == "keyboard" || mode == "caret")
                 test.panel.MaxHeight = (GP_Strip().Height - 8) / test.dpi;
             test.PreparePanel();
@@ -258,6 +314,10 @@ partial class Shade
             else if (mode == "hitx") RunHitExternal(test, dir);
             else if (mode == "drag") RunDragProbe(test, bg, dir);
             else if (mode == "expand") RunExpandCapture(test, bg, dir);
+            else if (mode == "reopen") RunReopenProbe(test, bg, dir);
+            else if (mode == "optics") RunOpticsProbe(test, bg, dir);
+            else if (mode == "material") RunMaterialProbe(test, bg, dir);
+            else if (mode == "calibrate") RunCalibration(test, bg, dir);
             else if (mode == "results") RunResultsProbe(test, bg, dir);
             else if (mode == "alt") RunAltReleaseProbe(test, dir);
             else if (mode == "burst") RunBurstProbe(test, bg, dir);
@@ -1205,6 +1265,300 @@ partial class Shade
             throw new InvalidOperationException("Burst failed");
     }
 
+    static void CheckMappedCapture(Shade t, GlassBackdrop bg, List<string> log)
+    {
+        var screen = Screen.PrimaryScreen.Bounds;
+        t.panelDragging = true;
+        int cases = 0, maxError = 0;
+        foreach (double ratio in new[] { 1.2, 1.0 / 1.2, 1.0, .75, 1.5 })
+        {
+            var a = new BackdropReader.Rect {
+                R = (int)Math.Round(screen.Width * ratio), B = (int)Math.Round(screen.Height * ratio)
+            };
+            var b = new BackdropReader.Rect { R = screen.Width, B = screen.Height };
+            foreach (int move in new[] { 0, 24, -18, 0 })
+            {
+                GP_Wait(45);
+                int x = (int)Math.Round((bg.lineX - 400) * ratio) + move;
+                int y = (int)Math.Round((bg.lineY - 44) * ratio);
+                int w = (int)Math.Round(760 * ratio), h = (int)Math.Round(120 * ratio);
+                var area = new BackdropReader.Rect { L = x, R = x+w, T = y, B = y+h };
+                BackdropReader.MapBounds(ref area, a, b);
+                if (area.T < 0 || area.B + 48 > GP_Strip().Bottom ||
+                    !t.reader.ReadMapped(area.L, area.T, area.R-area.L, area.B-area.T, w, h, move != 0))
+                    throw new Exception("mapped capture");
+                int xx = 0, yy = 0, stride = t.reader.Stride;
+                var pixels = t.reader.Pixels;
+                while (xx < w && pixels[20*stride + xx*4+2] < 128) xx++;
+                while (yy < h && pixels[yy*stride + 80*4+1] < 128) yy++;
+                int dx = x + xx - (int)Math.Round(bg.lineX * ratio);
+                int dy = y + yy - (int)Math.Round(bg.lineY * ratio);
+                log.Add("ratio=" + ratio + " move=" + move + " err=" + dx + "," + dy + " origin=" + area.L + "," + area.T);
+                maxError = Math.Max(maxError, Math.Max(Math.Abs(dx), Math.Abs(dy)));
+                cases++;
+            }
+        }
+        t.panelDragging = false;
+        log.Add("mapped=" + cases + " maxError=" + maxError);
+        if (maxError > 2) throw new Exception("mapped deviation " + maxError);
+    }
+
+    static int GP_Chroma(byte[] pixels, int stride)
+    {
+        if (pixels == null || pixels.Length < stride * 55) return -1;
+        int lo = 255, hi = -255;
+        for (int x = stride / 4; x < stride * 4 / 5; x += 16)
+        {
+            int k = 52 * stride + x;
+            int d = pixels[k + 2] - pixels[k];
+            lo = Math.Min(lo, d);
+            hi = Math.Max(hi, d);
+        }
+        return hi - lo;
+    }
+    static void RunReopenProbe(Shade t, GlassBackdrop bg, string dir)
+    {
+        var area = GP_Strip();
+        int y = (int)Math.Ceiling(ShadowPadTop * t.dpi) + 1;
+        var crop = new Rectangle(area.Width/2 - 220, y, 535, 96);
+        if (!area.Contains(crop)) throw new Exception("strip");
+        t.sizeMode = 1;
+        var log = new List<string>();
+        int run = 0;
+        foreach (int delay in new[] { 3000, 280, 120, 800, 100, 3000, 3000, 350, 25, 35 })
+        {
+            t.lenses = run % 3 != 2;
+            t.motion = run % 4 == 3 ? Motion.Off : Motion.On;
+            bg.splitX = run % 2 == 0 ? 48 : 207;
+            bool move = run % 4 < 2;
+            bg.mode = move ? "leftStripe" : "diagonal";
+            bg.Refresh();
+            GP_Wait(100);
+            GP_ShowBody(t, move ? 48 : area.Width/2 - 456, y);
+            if (!t.blurEnabled || GP_Chroma(t.reader.Pixels, t.reader.Stride) < 70)
+                throw new Exception("missing stripe source " + run + " wanted=" + t.panelWanted + " blur=" + t.blurEnabled + " chroma=" + GP_Chroma(t.reader.Pixels,t.reader.Stride));
+            t.HidePanel();
+            if (t.reader.Pixels != null || t.mistBrush.ImageSource != null || t.rimBlur != null ||
+                t.corners.Any(image => image != null && image.Source != null))
+                throw new Exception("previous image still attached");
+            if (!move)
+            {
+                bg.mode = "plain";
+                bg.Refresh();
+            }
+            GP_Wait(delay);
+            var clock = new Stopwatch();
+            var frames = new List<GP_Frame>();
+            var raw = new List<string>();
+            EventHandler record = (sender, e) => raw.Add(clock.ElapsedMilliseconds + ":" +
+                GP_Chroma(t.reader.Pixels, t.reader.Stride));
+            using (var gate = new ManualResetEventSlim(false))
+            {
+                Thread capture;
+                GP_StartCapture(clock, gate, crop, 330, frames, t.hwnd, out capture);
+                M.CompositionTarget.Rendering += record;
+                clock.Start();
+                gate.Set();
+                t.Toggle();
+                double focus = clock.Elapsed.TotalMilliseconds;
+                bool gated = t.panel.Opacity == 0 && t.box.IsKeyboardFocused;
+                if (run >= 8) SendMessage(t.hwnd, 0x102, (IntPtr)'s', IntPtr.Zero);
+                GP_Wait(365);
+                M.CompositionTarget.Rendering -= record;
+                capture.Join();
+                int worst = 0, bad = 0;
+                double first = -1;
+                foreach (var f in frames)
+                {
+                    int lo = 255, hi = -255;
+                    for (int row = 8; row < 90; row += 8)
+                        for (int x = 8; x < crop.Width; x += 8)
+                        {
+                            var c = f.bitmap.GetPixel(x, row);
+                            lo = Math.Min(lo, c.R - c.B);
+                            hi = Math.Max(hi, c.R - c.B);
+                            if (first < 0 && Math.Abs(c.G - bg.splitX) > 8) first = f.ms;
+                        }
+                    if (hi-lo > 36) bad++;
+                    if (hi-lo > worst && hi-lo > 36)
+                        f.bitmap.Save(Path.Combine(dir, "stale-" + run + ".png"), ImageFormat.Png);
+                    worst = Math.Max(worst, hi-lo);
+                    f.bitmap.Dispose();
+                }
+                log.Add("run=" + run + " delay=" + delay + " focusMs=" + focus.ToString("F1") +
+                    " firstMs=" + first.ToString("F1") + " frames=" + frames.Count +
+                    " gated=" + gated + " bad=" + bad + " peak=" + worst + " raw=" + string.Join(",",raw));
+                File.WriteAllLines(Path.Combine(dir, "reopen.txt"), log);
+                if (run >= 8 && (t.box.Text != "s" || t.box.CaretIndex != 1))
+                    throw new Exception("lost initial character");
+                if (!t.blurEnabled || first < 0 || !t.box.IsKeyboardFocused || t.panel.Opacity != 1 ||
+                    !gated || bad != 0 || frames.Count < 5)
+                    throw new Exception("reopen " + run);
+            }
+            t.HidePanelAndWait();
+            run++;
+        }
+        // Cancel before the dispatcher presents the new surface.
+        t.Toggle();
+        t.Toggle();
+        GP_Wait(120);
+        if (t.panelWanted || t.panel.IsVisible || t.blurEnabled)
+            throw new Exception("cancelled open returned");
+        // No capture device: the neutral fallback must still accept typing.
+        t.reader.Dispose();
+        t.Toggle();
+        SendMessage(t.hwnd, 0x102, (IntPtr)'z', IntPtr.Zero);
+        GP_Wait(210);
+        if (t.blurEnabled || t.panel.Opacity != 1 || t.glass.Background != t.opaqueTint ||
+            t.box.Text != "z" || !t.box.IsKeyboardFocused)
+            throw new Exception("fallback");
+        t.HidePanelAndWait();
+        File.AppendAllText(Path.Combine(dir, "reopen.txt"), "cancel=True fallback=True first-key=True\n");
+    }
+
+    static void RunOpticsProbe(Shade t, GlassBackdrop bg, string dir)
+    {
+        var area = GP_Strip();
+        if (area.Width < 1400 || area.Height < 200) throw new Exception("strip too small");
+        int left = area.Width / 2 - 456, top = (int)Math.Ceiling(ShadowPadTop * t.dpi) + 2;
+        t.sizeMode = 1;
+        bg.mode = "print";
+        bg.splitX = left + 495;
+        GP_ShowBody(t, left, top);
+        var log = new List<string>();
+        foreach (string pattern in new[] { "print", "fabric", "swatches", "mixed", "diagonal" })
+        {
+            bg.mode = pattern;
+            bg.Refresh();
+            GP_Wait(260);
+            t.RefreshBackdrop();
+            GP_Wait(90);
+            if (!t.blurEnabled || t.panel.Top*t.dpi + t.panel.ActualHeight*t.dpi > area.Bottom)
+                throw new Exception(pattern + " wanted=" + t.panelWanted + " blur=" + t.blurEnabled +
+                        " bottom=" + (t.panel.Top + t.panel.ActualHeight)*t.dpi + " strip=" + area.Bottom);
+            GP_Capture(t, Path.Combine(dir, pattern + ".png"));
+        }
+        log.Add("strip=" + area + " grid=" + t.mist.PixelWidth + "x" + t.mist.PixelHeight);
+        t.panelDragging = true;
+        foreach (bool lens in new[] { true, false })
+        {
+            t.lenses = lens;
+            if (!lens) t.StopLenses();
+            var times = new List<double>();
+            var clock = new Stopwatch();
+            for (int i = 0; i < 108; i++)
+            {
+                int dx = (int)Math.Round(65 * Math.Sin(i * .21));
+                t.panel.Left = (left + dx - ShadowPadLeft * t.dpi) / t.dpi;
+                clock.Restart();
+                t.RefreshBackdrop();
+                clock.Stop();
+                if (!t.blurEnabled) throw new Exception("drag capture");
+                if (i >= 8) times.Add(clock.Elapsed.TotalMilliseconds);
+                GP_Wait(15);
+            }
+            times.Sort();
+            log.Add("lens=" + lens + " medianMs=" + times[49] + " p95Ms=" + times[94]);
+        }
+        t.panelDragging = false;
+        t.HidePanel();
+        GP_Wait(120);
+        File.WriteAllLines(Path.Combine(dir, "optics.txt"), log);
+    }
+
+    static void RunMaterialProbe(Shade t, GlassBackdrop bg, string dir)
+    {
+        var area = GP_Strip();
+        int bodyX = area.Width / 2 - 456, bodyY = (int)Math.Ceiling(ShadowPadTop * t.dpi) + 2;
+        var log = new List<string>();
+        t.sizeMode = 1;
+        t.all = new[] { "Alpha", "Beta", "Gamma", "Delta", "Echo", "Foxtrot" }
+            .Select(n => new Entry("Sample " + n, "test-" + n)).ToList();
+        bg.mode = "material";
+        bg.splitX = bodyX + 320;
+        GP_ShowBody(t, bodyX, bodyY);
+        foreach (string name in new[] { "dark30", "dark70", "reverse", "cross", "cards", "long", "mixedline", "scroll", "color", "dark", "light" })
+        {
+            bg.lineX = name == "reverse" ? 1 : 0;
+            bg.splitX = bodyX + (name == "dark30" ? 320 : name == "dark70" ? 610 :
+                        name == "cross" ? 131 : name == "dark" ? 1100 : name == "light" ? -1 : 445);
+            bg.mode = name == "color" ? "wallpaper" : "material";
+            bg.Refresh();
+            t.box.Text = name == "cards" ? "sam" : name == "long" ? new string('w', 32) :
+                         name == "mixedline" ? "Shade 中文 search 测试 Shade 中文 search 测试" :
+                         name == "scroll" ? new string('w', 64) : "";
+            if (name == "scroll") t.box.CaretIndex = t.box.Text.Length;
+            GP_Wait(490);
+            t.RefreshBackdrop();
+            GP_Wait(100);
+            if (!t.blurEnabled || t.panel.Top*t.dpi + t.panel.ActualHeight*t.dpi > area.Bottom)
+                throw new Exception("material strip");
+            var ink = t.box.Foreground as M.SolidColorBrush;
+            var esc = (M.SolidColorBrush)((System.Windows.Controls.TextBlock)t.panel.FindName("EscapeText")).Foreground;
+            log.Add(name + " query=" + (ink == null ? "mixed" : ink.Color.ToString()) + " esc=" + esc.Color + " offset=" + t.box.HorizontalOffset + " x=" + bodyX + " y=" + bodyY);
+            GP_Capture(t, Path.Combine(dir, name + ".png"));
+        }
+        t.HidePanel();
+        GP_Wait(120);
+        File.WriteAllLines(Path.Combine(dir, "material.txt"), log);
+    }
+
+    static void RunCalibration(Shade t, GlassBackdrop bg, string dir)
+    {
+        var area = GP_Strip();
+        var log = new List<string>();
+        log.Add("strip=" + area + " dpi=" + t.dpi);
+        if (area.Width < 1350 || area.Height < 200)
+            throw new InvalidOperationException("Calibration requires a wider top strip");
+        t.sizeMode = 1;
+        int bodyY = (int)Math.Ceiling(ShadowPadTop * t.dpi) + 2;
+        int index = 0;
+        t.all = new List<Entry> { new Entry("Sample A", "sample-a") };
+        foreach (int offset in new[] { 80, area.Width / 3, area.Width - 1040 })
+        {
+            int x = area.Left + offset;
+            bg.mode = "calibrate";
+            bg.lineX = offset + 540;
+            bg.lineY = bodyY + 44;
+            bg.Refresh();
+            t.box.Clear();
+            GP_ShowBody(t, x, bodyY);
+            if (offset == area.Width / 3) CheckMappedCapture(t, bg, log);
+            foreach (string state in new[] { "still", "drag", "reverse", "release", "expanded", "drag", "reverse", "release" })
+            {
+                t.panelDragging = state == "drag" || state == "reverse";
+                int dx = state == "drag" ? 62 : state == "reverse" ? 24 : 0;
+                t.panel.Left = (x + dx - ShadowPadLeft * t.dpi) / t.dpi;
+                if (state == "expanded") t.box.Text = "sam";
+                GP_Wait(state == "expanded" ? 400 : 70);
+                t.RefreshBackdrop();
+                GP_Wait(65);
+                var origin = t.BodyOriginPx();
+                int m = t.backdropMargin, stride = t.reader.Stride;
+                var pixels = t.reader.Pixels;
+                if (pixels == null || !t.blurEnabled || t.panel.Top*t.dpi + t.panel.ActualHeight*t.dpi > area.Bottom)
+                    throw new Exception(state + " pixels=" + (pixels != null) + " blur=" + t.blurEnabled +
+                        " wanted=" + t.panelWanted + " bottom=" + (t.panel.Top + t.panel.ActualHeight)*t.dpi + " strip=" + area.Bottom);
+                int xx = 0, yy = 0;
+                while (xx < t.backdropW && pixels[(m+12)*stride + (xx+m)*4+2] < 128) xx++;
+                while (yy < t.backdropH && pixels[(m+yy)*stride + (m+60)*4+1] < 128) yy++;
+                int ex = origin.X + xx - area.Left - bg.lineX, ey = origin.Y + yy - area.Top - bg.lineY;
+                log.Add(index + " " + state + " origin=" + origin + " dx=" + ex + " dy=" + ey);
+                using (var bitmap = new Bitmap(area.Width, area.Height))
+                {
+                    using (var g = Graphics.FromImage(bitmap))
+                        g.CopyFromScreen(area.Location, Point.Empty, area.Size);
+                    bitmap.Save(Path.Combine(dir, "grid-" + index++ + ".png"), ImageFormat.Png);
+                }
+            }
+            t.HidePanel();
+            GP_Wait(100);
+        }
+        File.WriteAllLines(Path.Combine(dir, "calibration.txt"), log);
+        if (log.Any(line => line.Contains(" dx=") && !line.EndsWith(" dx=0 dy=0")))
+            throw new Exception("calibration deviation");
+    }
+
     static void RunResultsProbe(Shade t, GlassBackdrop bg, string dir)
     {
         var strip = GP_Strip();
@@ -1594,6 +1948,11 @@ partial class Shade
             if (first && t.box.IsKeyboardFocused && t.box.Text == "sa" && t.box.CaretIndex == 2 &&
                 t.box.SelectionLength == 0 && t.panel.Top * t.dpi + t.panel.ActualHeight * t.dpi <= strip.Bottom)
                 passed++;
+            else
+                lines.Add("step=" + i + " first=" + first + " focus=" + t.box.IsKeyboardFocused +
+                          " active=" + t.panel.IsActive + " visible=" + t.panelWanted +
+                          " size=" + t.box.Text.Length + " caret=" + t.box.CaretIndex +
+                          " selection=" + t.box.SelectionLength + " bottom=" + (t.panel.Top+t.panel.ActualHeight)*t.dpi);
         }
         t.HidePanelAndWait();
         check("fast-input-" + passed + "/100", passed == 100);
@@ -1679,15 +2038,24 @@ partial class Shade
         test.StartAppearance();
         GP_Wait(600);
         var lines = new List<string>();
-        // 60% dark + 40% bright: the mean would be bright, the median is dark.
+        // The hint and the Esc key are on opposite sides of the split.
+        var escape = (System.Windows.Controls.TextBlock)test.panel.FindName("EscapeText");
+        var hint = (System.Windows.Controls.TextBlock)test.panel.FindName("Hint");
+        bool split = hint.Foreground == Ink(false, 196) && escape.Foreground == Ink(true, 221);
+        lines.Add("split-ink=" + split);
+        test.all = new List<Entry> { new Entry("Steam", "sample-steam") };
         lines.Add("mixed60dark40light=" + test.LightTheme);
         test.box.Text = "steam";
         GP_Wait(500);
         lines.Add("mixed-after-expand=" + test.LightTheme);
+        var card = (ResultCard)test.rows.Children[0];
+        test.box.Select(1, 3);
+        bool first = !card.Light && card.Selected;
         bg.mode = "white";
         bg.Invalidate();
         GP_Wait(350);
         lines.Add("all-light=" + test.LightTheme);
+        bool changed = card.Light && test.LightTheme;
         bg.mode = "dark";
         bg.Invalidate();
         test.panelDragging = true;
@@ -1696,7 +2064,8 @@ partial class Shade
             test.RefreshBackdrop();
             GP_Wait(80);
         }
-        lines.Add("drag-frozen=" + test.LightTheme);
+        bool drag = !test.LightTheme && !card.Light && escape.Foreground == Ink(false, 221);
+        lines.Add("drag-local-ink=" + drag);
         test.panelDragging = false;
         for (int i = 0; i < 3; i++)
         {
@@ -1704,9 +2073,13 @@ partial class Shade
             GP_Wait(80);
         }
         lines.Add("after-drag=" + test.LightTheme);
+        bool stable = first && changed && card == test.rows.Children[0] && card.Selected &&
+                      test.box.SelectionStart == 1 && test.box.SelectionLength == 3;
+        lines.Add("same-card-and-selection=" + stable);
         test.HidePanel();
         GP_Wait(150);
         File.WriteAllLines(Path.Combine(dir, "theme.txt"), lines);
+        if (!split || !drag || !stable) throw new Exception("local ink regression");
     }
 }
 

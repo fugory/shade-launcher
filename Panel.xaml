@@ -25,9 +25,7 @@
   <Border Name="Glass" RenderTransformOrigin=".5,.5" CornerRadius="20" BorderThickness="0.6" ClipToBounds="True">
    <Border.BorderBrush><LinearGradientBrush StartPoint="0,0" EndPoint=".55,1"><GradientStop Color="#2AFFFFFF"/><GradientStop Offset=".5" Color="#0AFFFFFF"/><GradientStop Offset="1" Color="#14FFFFFF"/></LinearGradientBrush></Border.BorderBrush>
    <Border.Background><SolidColorBrush Color="#9416181E"/></Border.Background>
-   <Border Name="Cover" CornerRadius="19.2">
-    <Border.Background><SolidColorBrush Color="#9416181E"/></Border.Background>
-   </Border></Border>
+  </Border>
   <Canvas Name="Lenses" IsHitTestVisible="False"/>
   <!-- Single edge only: the rim light is painted from the SDF normals into
        RimLight. The faint inner depth shade below only gives the pane

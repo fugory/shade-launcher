@@ -12,13 +12,6 @@ partial class Shade
     const double RimWidth = 18;       // DIP from the glass outline inward
     const double RimPeakDepth = 5;    // DIP, displacement peaks in the outer half
     const double RimStrength = 5.2;   // DIP of sample displacement at the peak
-    // The sharp rim sample is composited with the same cover as the blurred
-    // centre (#9416181E over the captured backdrop, about 58% alpha). The
-    // cover is intentionally lighter than v28: vibrancy is lifted in
-    // LiveGlass before this cover, so both centre and rim stay in sync.
-    int coverAlpha = 0x94;
-    int coverR = 0x16, coverG = 0x18, coverB = 0x1E;
-
     readonly C.Image[] corners = new C.Image[4]; // top, bottom, left, right bands
     Forms.ToolStripMenuItem lensOption;
     bool lenses = true;
@@ -249,8 +242,6 @@ partial class Shade
             mapCornerRadius != cornerRadiusDip)
             MapLensesLegacy(w, h, rim);
         var p = rimBlur;
-        int keep = 255 - coverAlpha;
-        int[] cover = { coverB, coverG, coverR };
         for (int i = 0; i < 4; i++)
         {
             var band = bands[i];
@@ -267,8 +258,7 @@ partial class Shade
                     k += mapBlurStride;
                     double low = p[k] + ray.fx * (p[k + 4] - p[k]);
                     double sample = top + ray.fy * (low - top);
-                    double tinted = (sample * keep + cover[c] * coverAlpha + 127.5) / 255.0;
-                    output[ray.destination + c] = (byte)(tinted * ray.alpha / 255.0);
+                    output[ray.destination + c] = (byte)(sample * ray.alpha / 255.0 + .5);
                 }
                 output[ray.destination + 3] = (byte)ray.alpha;
             }
@@ -517,8 +507,6 @@ partial class Shade
             firstBand = 0;
         var p = rimBlur;
         int softW = rimBlurW, softH = rimBlurH, stride = rimBlurStride;
-        int keep = 255 - coverAlpha;
-        int[] cover = { coverB, coverG, coverR };
         for (int i = firstBand; i < 4; i++)
         {
             var band = lensBands[i];
@@ -544,8 +532,7 @@ partial class Shade
                     k += stride;
                     double low = p[k] + fx * (p[k + 4] - p[k]);
                     double sample = top + fy * (low - top);
-                    double tinted = (sample * keep + cover[c] * coverAlpha + 127.5) / 255.0;
-                    output[ray.destination + c] = (byte)(tinted * ray.alpha / 255.0);
+                    output[ray.destination + c] = (byte)(sample * ray.alpha / 255.0 + .5);
                 }
                 output[ray.destination + 3] = (byte)ray.alpha;
             }

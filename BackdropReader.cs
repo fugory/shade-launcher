@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 sealed class BackdropReader : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
-    struct Rect
+    internal struct Rect
     {
         public int L, T, R, B;
     }
@@ -48,8 +48,17 @@ sealed class BackdropReader : IDisposable
     {
         if (active)
             ShowWindow(host, 0);
+        // Invalidate the previous full-size native image without paying for
+        // CreateWindowEx on the next hotkey. A late 1x1 callback cannot pass
+        // the frame dimension guard. The next read sets both sizes again.
+        if (active && mag != IntPtr.Zero)
+        {
+            SetWindowPos(mag, IntPtr.Zero, 0, 0, 1, 1, 0x16);
+            SetWindowPos(host, IntPtr.Zero, 0, 0, 1, 1, 0x16);
+            frameWidth = frameHeight = 0;
+        }
         active = false;
-        Pixels = framePixels = dragPixels = null;
+        Pixels = framePixels = dragPixels = scaledPixels = null;
         capturedAt = 0;
     }
     readonly Frame callback;
@@ -94,7 +103,111 @@ sealed class BackdropReader : IDisposable
         received = true;
         return true;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MonitorInfo
+    {
+        public int Size;
+        public Rect Bounds, Work;
+        public uint Flags;
+    }
+    [DllImport("user32.dll")]
+    static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")]
+    static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+    [DllImport("user32.dll")]
+    static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    // Query both coordinate spaces without changing the DPI mode of any UI.
+    // The magnifier source is in desktop pixels, even when Windows scales Shade.
+    System.Drawing.Rectangle displayBounds;
+    static bool contextAvailable = true;
+    bool MapToDesktop(ref Rect area)
+    {
+        displayBounds = System.Drawing.Rectangle.Empty;
+        if (!contextAvailable)
+            return false;
+        IntPtr monitor = MonitorFromWindow(window, 2);
+        var logical = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+        if (!GetMonitorInfo(monitor, ref logical))
+            return false;
+        var physical = new MonitorInfo { Size = logical.Size };
+        IntPtr previous;
+        try { previous = SetThreadDpiAwarenessContext(new IntPtr(-3)); }
+        catch (EntryPointNotFoundException) { contextAvailable = false; return false; }
+        if (previous == IntPtr.Zero)
+            return false;
+        try
+        {
+            if (!GetMonitorInfo(monitor, ref physical))
+                return false;
+        }
+        finally { SetThreadDpiAwarenessContext(previous); }
+
+        var b = physical.Bounds;
+        displayBounds = System.Drawing.Rectangle.FromLTRB(b.L, b.T, b.R, b.B);
+        return MapBounds(ref area, logical.Bounds, b);
+    }
+    internal static bool MapBounds(ref Rect area, Rect a, Rect b)
+    {
+        if (a.L == b.L && a.T == b.T && a.R == b.R && a.B == b.B)
+            return false;
+        if (a.R <= a.L || a.B <= a.T || b.R <= b.L || b.B <= b.T)
+            return false;
+        area.L = MapEdge(area.L, a.L, a.R, b.L, b.R);
+        area.R = MapEdge(area.R, a.L, a.R, b.L, b.R);
+        area.T = MapEdge(area.T, a.T, a.B, b.T, b.B);
+        area.B = MapEdge(area.B, a.T, a.B, b.T, b.B);
+        return true;
+    }
+    static int MapEdge(int value, int start, int end, int physicalStart, int physicalEnd)
+    {
+        return physicalStart + (int)Math.Round((value - start) * (double)(physicalEnd - physicalStart) /
+                                              (end - start));
+    }
+
+    byte[] scaledPixels;
+    int[] columns;
     internal bool Read(int x, int y, int w, int h, bool dragging)
+    {
+        var area = new Rect { L = x, T = y, R = x + w, B = y + h };
+        if (!MapToDesktop(ref area))
+            return ReadFrame(x, y, w, h, dragging);
+        return ReadMapped(area.L, area.T, area.R - area.L, area.B - area.T, w, h, dragging);
+    }
+
+    // Restore the panel's pixel grid before padding, blur and refraction are applied.
+    internal bool ReadMapped(int x, int y, int pw, int ph, int w, int h, bool dragging)
+    {
+        if (pw < 1 || ph < 1 || !ReadFrame(x, y, pw, ph, dragging))
+            return false;
+        if (pw == w && ph == h)
+            return true;
+        if (scaledPixels == null || scaledPixels.Length != w * h * 4)
+            scaledPixels = new byte[w * h * 4];
+        if (columns == null || columns.Length != w)
+            columns = new int[w];
+        for (int i = 0; i < w; i++)
+            columns[i] = ((2 * i + 1) * pw / (2 * w)) * 4;
+        for (int j = 0; j < h; j++)
+        {
+            int row = ((2 * j + 1) * ph / (2 * h)) * Stride;
+            int dst = j * w * 4;
+            for (int i = 0; i < w; i++, dst += 4)
+            {
+                int src = row + columns[i];
+                scaledPixels[dst] = Pixels[src];
+                scaledPixels[dst + 1] = Pixels[src + 1];
+                scaledPixels[dst + 2] = Pixels[src + 2];
+                scaledPixels[dst + 3] = Pixels[src + 3];
+            }
+        }
+        Pixels = scaledPixels;
+        Stride = w * 4;
+        Width = w;
+        Height = h;
+        return true;
+    }
+    bool ReadFrame(int x, int y, int w, int h, bool dragging)
     {
         Width = w;
         Height = h;
@@ -116,18 +229,25 @@ sealed class BackdropReader : IDisposable
         // at the current pointer position on every move, including reversals.
         const int padX = 96, padY = 48;
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (capturedAt == 0 || now - capturedAt >= System.Diagnostics.Stopwatch.Frequency / 20 ||
-            frameWidth != w + 2 * padX || frameHeight != h + 2 * padY ||
-            x < frameX || y < frameY || x + w > frameX + frameWidth || y + h > frameY + frameHeight)
+        bool recenter = capturedAt == 0 || frameWidth != w + 2 * padX || frameHeight != h + 2 * padY ||
+                        x < frameX || y < frameY || x + w > frameX + frameWidth || y + h > frameY + frameHeight;
+        if (recenter || now - capturedAt >= System.Diagnostics.Stopwatch.Frequency / 20)
         {
             capturedAt = 0;
-            var desktop = System.Windows.Forms.SystemInformation.VirtualScreen;
+            var desktop = displayBounds.IsEmpty ? System.Windows.Forms.SystemInformation.VirtualScreen
+                                                : displayBounds;
             int width = w + 2 * padX, height = h + 2 * padY;
             if (width > desktop.Width || height > desktop.Height ||
                 x < desktop.Left || y < desktop.Top || x + w > desktop.Right || y + h > desktop.Bottom)
                 return false;
-            frameX = Math.Max(desktop.Left, Math.Min(x - padX, desktop.Right - width));
-            frameY = Math.Max(desktop.Top, Math.Min(y - padY, desktop.Bottom - height));
+            // Renew an expired frame in place. Moving the capture rectangle unnecessarily
+            // can leave some tiles at the preceding position on a quick reversal.
+            if (recenter || !desktop.Contains(frameX, frameY) ||
+                frameX + width > desktop.Right || frameY + height > desktop.Bottom)
+            {
+                frameX = Math.Max(desktop.Left, Math.Min(x - padX, desktop.Right - width));
+                frameY = Math.Max(desktop.Top, Math.Min(y - padY, desktop.Bottom - height));
+            }
             if (!Capture(frameX, frameY, width, height))
                 return false;
             capturedAt = now;
@@ -187,7 +307,7 @@ sealed class BackdropReader : IDisposable
             MagUninitialize();
             initialized = false;
         }
-        Pixels = framePixels = dragPixels = null;
+        Pixels = framePixels = dragPixels = scaledPixels = null;
         capturedAt = 0;
     }
 }
